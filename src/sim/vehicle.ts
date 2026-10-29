@@ -726,6 +726,25 @@ export class Vehicle {
   /** Traction-control torque multiplier, 1 = no intervention. */
   private tcScale = 1;
 
+  /** Change the grip under the tyres (grass, kerbs, standing water). */
+  setSurfaceGrip(grip: number): void {
+    this.context.surfaceGrip = clamp(grip, 0.15, 1.4);
+  }
+
+  /**
+   * Steering torque the tyres are feeding back, normalised to −1…+1. The front
+   * tyres' self-aligning moment is what a wheel physically transmits, so that is
+   * what gets sent to force feedback — scaled by a reference torque, because
+   * real steering torque also depends on caster, kingpin and the rack's ratio.
+   */
+  steeringTorque(): number {
+    const reference = 42; // N·m — a representative GT rack load at the limit
+    const total = this.wheelMz[0]! + this.wheelMz[1]!;
+    // Aligning torque is negative for a positive slip; invert so the wheel
+    // pulls against the corner rather than into it.
+    return clamp(-total / reference, -1, 1);
+  }
+
   telemetry(input: VehicleInput): VehicleTelemetry {
     const speedMs = Math.hypot(this.vx, this.vy);
     const wheels: WheelTelemetry[] = [];

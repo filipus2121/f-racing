@@ -13,6 +13,7 @@ import { renderRaceControl } from './screens/raceControl';
 import { renderSettings } from './screens/settings';
 import { renderProfile } from './screens/profile';
 import { stopGarageShowroom } from './screens/garage';
+import { openDriveMode, isDriveModeOpen } from './screens/drive';
 
 interface NavEntry {
   id: MenuSectionId;
@@ -43,6 +44,12 @@ export interface UiContext {
 }
 
 let menuScene: MenuScene | null = null;
+
+/**
+ * Re-render hook. The screens are plain functions of state, so leaving drive
+ * mode simply asks the mounted app to paint the menu again.
+ */
+let requestRender: (() => void) | null = null;
 let activeModal: HTMLElement | null = null;
 let activeModalCleanup: (() => void) | null = null;
 
@@ -118,9 +125,30 @@ function launchSession(state: AppState, mode: 'quick-race' | 'weekend'): void {
     ]),
     h('footer', { class: 'modal-foot' }, [
       h('span', { class: 'micro', text: `${t('launch.seed')} · ${request.seed.toString(16).toUpperCase()}` }),
-      h('button', { class: 'ghost-button', on: { click: closeModal }, attrs: { type: 'button' } }, [
-        icon('check'),
-        h('span', { text: t('launch.close') }),
+      h('div', { class: 'row-actions' }, [
+        h('button', { class: 'ghost-button', on: { click: closeModal }, attrs: { type: 'button' } }, [
+          icon('check'),
+          h('span', { text: t('launch.close') }),
+        ]),
+        h('button', {
+          class: 'primary-button',
+          attrs: { type: 'button', disabled: blocking.length > 0 },
+          on: {
+            click: () => {
+              if (blocking.length) return;
+              closeModal();
+              openDriveMode({
+                state,
+                t,
+                carId: request.car.id,
+                trackId: request.track.id,
+                weatherId: request.weather.id,
+                laps: request.mode === 'quick-race' ? state.quickRace.laps : 0,
+                onExit: () => requestRender?.(),
+              });
+            },
+          },
+        }, [icon('flag'), h('span', { text: t('common.launch') })]),
       ]),
     ]),
   ]);
@@ -262,6 +290,9 @@ export function mountApp(root: HTMLElement): void {
   let lastReduceMotion: boolean | null = null;
 
   const render = (state: AppState): void => {
+    // The driving view owns the screen while it is open; the menu underneath is
+    // left alone rather than being rebuilt every frame.
+    if (isDriveModeOpen()) return;
     const t = createTranslator(state.settings.language);
     const context: UiContext = {
       state,
@@ -324,6 +355,7 @@ export function mountApp(root: HTMLElement): void {
     }
   };
 
+  requestRender = () => render(store.get());
   store.subscribe((state) => render(state));
   render(store.get());
 

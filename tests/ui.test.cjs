@@ -109,10 +109,49 @@ check($$('.timeline-seg').length === $$('.session-row').length, 'timeline matche
 document.dispatchEvent(new window.KeyboardEvent('keydown', { key: '3', bubbles: true }));
 check(text().includes('Гараж') && !!$('.showroom, .empty-state'), 'hotkey 3 opens the garage');
 
-console.log(`\n${pass} passed, ${fail} failed`);
-const fatal = errors.filter((e) => e.startsWith('error:'));
-if (fatal.length) {
-  console.log('\nconsole errors:');
-  for (const e of fatal.slice(0, 10)) console.log('  ' + e);
-}
-process.exitCode = fail || fatal.length ? 1 : 0;
+/* ------------------------------------------------------------- driving -- */
+// Open a session and actually drive it for a moment. This is the end-to-end
+// check that the physics, the input layer and the HUD are wired to each other.
+(async () => {
+  const drive = require('./.out/ui/app.cjs');
+  clickText('.rail-item', 'Быстрая гонка');
+  const again = $('.launch-button');
+  again.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  check(!!$('.modal'), 'launch modal opens for the driving test');
+  const startBtn = $$('.modal .primary-button').find((b) => (b.textContent || '').includes('На трассу'));
+  check(!!startBtn, 'modal offers a drive button');
+  startBtn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+
+  check(!!$('.drive-overlay'), 'driving view mounts');
+  check(!!$('.drive-hud'), 'telemetry overlay is present');
+  check(!$('.modal'), 'menu modal closes when the session starts');
+
+  const speedBefore = Number(($('.drive-speed-value') || {}).textContent || '0');
+  // Hold throttle for a moment; the loop runs on requestAnimationFrame.
+  document.dispatchEvent(new window.KeyboardEvent('keydown', { code: 'KeyW', key: 'w', bubbles: true }));
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  const speedAfter = Number(($('.drive-speed-value') || {}).textContent || '0');
+  check(speedAfter > speedBefore, `car accelerates under throttle (${speedBefore} → ${speedAfter} km/h)`);
+  check(($('.drive-gear-value') || {}).textContent !== 'N', 'gear indicator leaves neutral');
+  check(!/undefined|NaN/.test($('.drive-hud').textContent || ''), 'HUD shows no undefined or NaN');
+
+  const wheelTemp = $$('.drive-tyre-temp')[0];
+  check(!!wheelTemp && /\d+°/.test(wheelTemp.textContent), 'tyre temperatures are reported');
+
+  // Pause and leave.
+  document.dispatchEvent(new window.KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true }));
+  check($('.drive-pause') && $('.drive-pause').style.display !== 'none', 'escape pauses the session');
+  document.dispatchEvent(new window.KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true }));
+  check(!$('.drive-overlay'), 'escape again returns to the menu');
+  check(!document.body.classList.contains('is-driving'), 'body leaves driving mode');
+
+  console.log(`\n${pass} passed, ${fail} failed`);
+  const fatal = errors.filter((e) => e.startsWith('error:'));
+  if (fatal.length) {
+    console.log('\nconsole errors:');
+    for (const e of fatal.slice(0, 10)) console.log('  ' + e);
+  }
+  process.exitCode = fail || fatal.length ? 1 : 0;
+  void drive;
+})();
+
