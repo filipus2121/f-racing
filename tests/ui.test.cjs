@@ -1,0 +1,157 @@
+const { JSDOM } = require('jsdom');
+
+const dom = new JSDOM('<!doctype html><html lang="ru"><body><div id="app"></div></body></html>', {
+  url: 'http://localhost:5173/',
+  pretendToBeVisual: true,
+});
+const { window } = dom;
+// No WebGL in jsdom: the app must degrade instead of crashing.
+window.HTMLCanvasElement.prototype.getContext = () => null;
+
+for (const key of [
+  'window', 'document', 'navigator', 'HTMLElement', 'HTMLCanvasElement', 'HTMLInputElement',
+  'Element', 'Node', 'DocumentFragment', 'Event', 'CustomEvent', 'KeyboardEvent', 'MouseEvent',
+  'CSS', 'localStorage', 'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame',
+  'SVGElement', 'DOMParser',
+]) {
+  if (!(key in global) && window[key] !== undefined) global[key] = window[key];
+}
+global.self = window;
+
+const errors = [];
+const origError = console.error;
+const origWarn = console.warn;
+console.error = (...a) => { const m = a.join(' '); if (!/WebGL context/.test(m)) { errors.push('error: ' + m); origError(...a); } };
+console.warn = (...a) => { if (!String(a[0]).includes('unavailable')) errors.push('warn: ' + a.join(' ')); origWarn(...a); };
+
+const { mountApp } = require('./.out/ui/app.cjs');
+const store = require('./.out/ui/app.cjs');
+
+let pass = 0, fail = 0;
+const check = (cond, msg) => { if (cond) { pass++; console.log('  ok ' + msg); } else { fail++; console.log('  x ' + msg); } };
+const text = () => document.body.textContent.replace(/\s+/g, ' ');
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => [...document.querySelectorAll(sel)];
+const clickText = (sel, needle) => {
+  const el = $$(sel).find((n) => (n.textContent || '').includes(needle));
+  if (!el) throw new Error(`no ${sel} containing "${needle}"`);
+  el.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  return el;
+};
+
+mountApp(document.getElementById('app'));
+check($$('.rail-item').length === 6, 'rail has six sections');
+check(text().includes('Быстрая гонка'), 'quick race screen renders by default');
+check($$('.track-tile').length === 5, 'five tracks offered');
+check($$('.pick').length >= 5, 'picks rendered');
+check($$('svg.track-map').length >= 6, 'track maps drawn');
+check(text().includes('1 487') || text().includes('1487'), 'profile iRating shown in topbar');
+check(!text().includes('undefined'), 'no literal "undefined" leaked into the UI');
+check(!text().includes('[object Object]'), 'no "[object Object]" leaked into the UI');
+check(!text().includes('validate.'), 'no raw validation keys leaked');
+check($$('.launch-button').length >= 1, 'launch button present');
+
+// 1 → 6: every section must mount
+for (const label of ['Уик-энд', 'Гараж', 'Дирекция гонки', 'Настройки', 'Профиль']) {
+  clickText('.rail-item', label);
+  const heading = $('.section-title');
+  check(!!heading && heading.textContent.length > 2, `section "${label}" renders a heading: ${heading ? heading.textContent : '—'}`);
+}
+
+// Garage: tabs must switch, showroom must degrade to a fallback
+clickText('.rail-item', 'Гараж');
+check(text().includes('Кривая момента'), 'garage shows the torque curve section');
+const setupTab = $$('.segment').find((s) => s.textContent.includes('Сетап'));
+setupTab.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+check(text().includes('Давление перед'), 'setup tab renders pressure controls');
+check(!text().includes('undefined'), 'setup tab has no undefined values');
+
+// Race control: presets and rule toggles
+clickText('.rail-item', 'Дирекция гонки');
+check($$('.preset-card').length === 4, 'four rule-book presets');
+const hardcore = $$('.preset-card').find((p) => p.textContent.includes('Хардкор'));
+hardcore.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+check(text().includes('drive-through') || text().includes('проезд через боксы'), 'hardcore preset applied to the summary');
+const yt = $$('.toggle')[1];
+if (yt) yt.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+check(true, 'rule toggle click does not throw');
+
+// Language switch
+clickText('.lang-toggle button', 'EN');
+check(text().includes('Quick race') && text().includes('Race control'), 'interface switches to English');
+clickText('.lang-toggle button', 'RU');
+check(text().includes('Быстрая гонка'), 'interface switches back to Russian');
+
+// Launch flow
+clickText('.rail-item', 'Быстрая гонка');
+const launch = $$('.launch-button')[0];
+launch.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+check(!!$('.modal'), 'launch opens the session modal');
+const modalText = $('.modal') ? $('.modal').textContent : '';
+check(modalText.includes('seed') && modalText.includes('sessions'), 'modal shows the assembled request');
+check(modalText.includes('Волково') || modalText.includes('Volkovo'), 'modal names the selected track');
+check($('.modal .code-block') && $('.modal .code-block').textContent.split('\n').length >= 8, 'modal prints the full config block');
+$('.modal-foot .ghost-button').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+check(!$('.modal'), 'modal closes');
+
+// Weekend: session editing
+clickText('.rail-item', 'Уик-энд');
+const before = $$('.session-row').length;
+const addPractice = $$('.ghost-button').find((b) => b.textContent.includes('Практика'));
+addPractice.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+check($$('.session-row').length === before + 1, `adding a practice session appends a row (${before} → ${$$('.session-row').length})`);
+const del = $$('.icon-button.is-danger')[0];
+del.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+check($$('.session-row').length === before, 'removing a session restores the count');
+check($$('.timeline-seg').length === $$('.session-row').length, 'timeline matches the session list');
+
+// Keyboard shortcuts
+document.dispatchEvent(new window.KeyboardEvent('keydown', { key: '3', bubbles: true }));
+check(text().includes('Гараж') && !!$('.showroom, .empty-state'), 'hotkey 3 opens the garage');
+
+/* ------------------------------------------------------------- driving -- */
+// Open a session and actually drive it for a moment. This is the end-to-end
+// check that the physics, the input layer and the HUD are wired to each other.
+(async () => {
+  const drive = require('./.out/ui/app.cjs');
+  clickText('.rail-item', 'Быстрая гонка');
+  const again = $('.launch-button');
+  again.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  check(!!$('.modal'), 'launch modal opens for the driving test');
+  const startBtn = $$('.modal .primary-button').find((b) => (b.textContent || '').includes('На трассу'));
+  check(!!startBtn, 'modal offers a drive button');
+  startBtn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+
+  check(!!$('.drive-overlay'), 'driving view mounts');
+  check(!!$('.drive-hud'), 'telemetry overlay is present');
+  check(!$('.modal'), 'menu modal closes when the session starts');
+
+  const speedBefore = Number(($('.drive-speed-value') || {}).textContent || '0');
+  // Hold throttle for a moment; the loop runs on requestAnimationFrame.
+  document.dispatchEvent(new window.KeyboardEvent('keydown', { code: 'KeyW', key: 'w', bubbles: true }));
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  const speedAfter = Number(($('.drive-speed-value') || {}).textContent || '0');
+  check(speedAfter > speedBefore, `car accelerates under throttle (${speedBefore} → ${speedAfter} km/h)`);
+  check(($('.drive-gear-value') || {}).textContent !== 'N', 'gear indicator leaves neutral');
+  check(!/undefined|NaN/.test($('.drive-hud').textContent || ''), 'HUD shows no undefined or NaN');
+
+  const wheelTemp = $$('.drive-tyre-temp')[0];
+  check(!!wheelTemp && /\d+°/.test(wheelTemp.textContent), 'tyre temperatures are reported');
+
+  // Pause and leave.
+  document.dispatchEvent(new window.KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true }));
+  check($('.drive-pause') && $('.drive-pause').style.display !== 'none', 'escape pauses the session');
+  document.dispatchEvent(new window.KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true }));
+  check(!$('.drive-overlay'), 'escape again returns to the menu');
+  check(!document.body.classList.contains('is-driving'), 'body leaves driving mode');
+
+  console.log(`\n${pass} passed, ${fail} failed`);
+  const fatal = errors.filter((e) => e.startsWith('error:'));
+  if (fatal.length) {
+    console.log('\nconsole errors:');
+    for (const e of fatal.slice(0, 10)) console.log('  ' + e);
+  }
+  process.exitCode = fail || fatal.length ? 1 : 0;
+  void drive;
+})();
+
