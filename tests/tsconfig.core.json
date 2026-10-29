@@ -1,0 +1,25 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "CommonJS",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022", "DOM"],
+    "strict": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "esModuleInterop": true,
+    "outDir": ".out/core",
+    "rootDir": "..",
+    "noEmit": false
+  },
+  "include": [
+    "../src/core/track.ts",
+    "../src/core/types.ts",
+    "../src/core/session.ts",
+    "../src/core/lapEstimate.ts",
+    "../src/data/cars.ts",
+    "../src/data/tracks.ts",
+    "../src/data/weather.ts",
+    "../src/data/rulesets.ts"
+  ]
+}

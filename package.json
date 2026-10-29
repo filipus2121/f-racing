@@ -1,0 +1,24 @@
+{
+  "name": "f-racing",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "F-Racing \u2014 realistic racing simulator with a player-driver and race-director mode",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "node tests/run.mjs",
+    "tracks": "node scripts/gen-tracks.mjs"
+  },
+  "dependencies": {
+    "three": "^0.186.1"
+  },
+  "devDependencies": {
+    "@types/three": "^0.186.0",
+    "jsdom": "^30.1.3",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.5"
+  }
+}
