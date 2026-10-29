@@ -212,6 +212,11 @@ export class EngineAudio {
   private limiterUntil = 0;
   private readonly beepGain: GainNodeLike;
 
+  private scrapeSource: BufferSourceLike | null = null;
+  private scrapeFilter: FilterNodeLike | null = null;
+  private scrapeGain: GainNodeLike | null = null;
+  private scrapeUntil = 0;
+
   constructor(ctx: AudioLike, now = 0) {
     this.ctx = ctx;
     this.startedAt = now;
@@ -389,6 +394,7 @@ export class EngineAudio {
    */
   update(state: DrivingAudioState, dt: number): void {
     const time = this.ctx.currentTime;
+    this.tickEffects();
     const rpm = clamp(state.rpm, 500, 20000);
     const speed = Math.abs(state.speedMs);
     const throttle = clamp(state.throttle, 0, 1);
@@ -522,6 +528,83 @@ export class EngineAudio {
     source.stop(time + 0.2);
   }
 
+  /**
+   * A crash is three things at once: a low thump (structure), a broadband crunch
+   * (carbon and glass) and, when it is big enough, a ringing panel. Made from a
+   * noise burst plus two detuned low sines so it never sounds like a drum sample.
+   */
+  crash(intensity: number): void {
+    const time = this.ctx.currentTime;
+    const level = clamp(intensity, 0, 1);
+    this.impact(time, 0.25 + 0.6 * level);
+
+    const thump = this.ctx.createOscillator();
+    thump.type = 'sine';
+    thump.frequency.setValueAtTime(90 + 60 * (1 - level), time);
+    thump.frequency.setTargetAtTime(38, time, 0.12);
+    const thumpGain = this.ctx.createGain();
+    thumpGain.gain.setValueAtTime(0.0001, time);
+    thumpGain.gain.linearRampToValueAtTime(0.35 * level + 0.05, time + 0.008);
+    thumpGain.gain.setTargetAtTime(0.0001, time + 0.03, 0.16);
+    thump.connect(thumpGain);
+    thumpGain.connect(this.fxBus);
+    thump.start(time);
+    thump.stop(time + 0.9);
+
+    // Crunch: a wide noise burst through a high band, short and ugly.
+    const crunchGain = this.ctx.createGain();
+    const crunchFilter = this.ctx.createBiquadFilter();
+    crunchFilter.type = 'bandpass';
+    crunchFilter.frequency.value = 1600 + 1600 * level;
+    crunchFilter.Q.value = 0.8;
+    const buffer = this.ctx.createBuffer(1, 4096, this.ctx.sampleRate) as BufferLike;
+    fillNoise(buffer.getChannelData(0), 0x2f11);
+    const crunch = this.ctx.createBufferSource();
+    crunch.buffer = buffer;
+    crunchGain.gain.setValueAtTime(0.0001, time);
+    crunchGain.gain.linearRampToValueAtTime(0.3 * level, time + 0.004);
+    crunchGain.gain.setTargetAtTime(0.0001, time + 0.02, 0.12);
+    crunch.connect(crunchFilter);
+    crunchFilter.connect(crunchGain);
+    crunchGain.connect(this.fxBus);
+    crunch.start(time);
+    crunch.stop(time + 0.6);
+
+    this.scrape(level);
+  }
+
+  /** Metal on metal: filtered noise with a fast tremolo, the "shhhh" of a barrier. */
+  scrape(level: number): void {
+    const time = this.ctx.currentTime;
+    const amount = clamp(level, 0, 1);
+    if (!this.scrapeSource) {
+      this.scrapeSource = this.noiseSource(0x6b21, true, true);
+      this.scrapeFilter = this.ctx.createBiquadFilter();
+      this.scrapeFilter.type = 'bandpass';
+      this.scrapeFilter.frequency.value = 2600;
+      this.scrapeFilter.Q.value = 1.4;
+      this.scrapeGain = this.ctx.createGain();
+      this.scrapeGain.gain.value = 0;
+      this.scrapeSource.connect(this.scrapeFilter);
+      this.scrapeFilter.connect(this.scrapeGain);
+      this.scrapeGain.connect(this.fxBus);
+    }
+    const gain = this.scrapeGain!;
+    const filter = this.scrapeFilter!;
+    gain.gain.setTargetAtTime(amount * 0.35, time, 0.03);
+    filter.frequency.setTargetAtTime(1800 + 2200 * amount, time, 0.05);
+    // Fade out on its own if the car is no longer touching anything.
+    this.scrapeUntil = time + 0.15;
+  }
+
+  /** Called once a frame; lets the scrape die when the contact stops. */
+  tickEffects(): void {
+    if (!this.scrapeGain) return;
+    if (this.ctx.currentTime > this.scrapeUntil) {
+      this.scrapeGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.06);
+    }
+  }
+
   /** Short mechanical tick for menu buttons, tabs and steppers. */
   uiClick(kind: 'click' | 'hover' = 'click'): void {
     const time = this.ctx.currentTime;
@@ -563,6 +646,11 @@ export class EngineAudio {
       } catch {
         // already stopped
       }
+    }
+    try {
+      this.scrapeSource?.stop();
+    } catch {
+      // already stopped
     }
     this.master.disconnect();
   }
@@ -641,6 +729,18 @@ export class AudioEngine {
 
   get squeal(): number {
     return this.rig?.squealLevel ?? 0;
+  }
+
+  /** A crash. `intensity` 0…1: a tap on the wall or the end of the world. */
+  crash(intensity: number): void {
+    if (!this.rig || this.muted) return;
+    this.rig.crash(clamp(intensity, 0, 1));
+  }
+
+  /** Sheet metal dragging along a barrier. */
+  scrape(level: number): void {
+    if (!this.rig || this.muted) return;
+    this.rig.scrape(clamp(level, 0, 1));
   }
 
   /** Menu feedback. No context yet means no sound — never throw at the user. */

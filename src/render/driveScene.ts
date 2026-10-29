@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { CarSpec, TrackGeometry } from '../core/types';
+import { signPosts } from '../core/trackside';
 import {
   buildTrackDressing,
   type DressingCounts,
@@ -12,8 +13,10 @@ import {
   buildTerrainGeometry,
   makeBoardTexture,
   makeGrassTexture,
-  sampleNormal,
+  prepareTerrain,
+  terrainHeightAt,
   toRenderZ,
+  type TerrainField,
 } from './trackMesh';
 
 /**
@@ -69,6 +72,14 @@ export class DriveScene {
   private chaseTarget = new THREE.Vector3();
   /** What the dressing generator actually placed; surfaced for tests and HUD. */
   dressingCounts: DressingCounts | null = null;
+  private bodyMaterial: THREE.MeshStandardMaterial | null = null;
+  private bodyAccent = 0xcccccc;
+  private parts = new Map<string, THREE.Object3D>();
+  /** Sign posts by index, in the physics list's order. */
+  private signMeshes: THREE.Object3D[] = [];
+  private knocked = new Set<number>();
+  private terrainField: TerrainField | null = null;
+  private wear = 0;
 
   private disposed = false;
 
@@ -109,6 +120,7 @@ export class DriveScene {
     this.buildTerrain();
     this.buildTrack();
     this.buildCar();
+    this.collectParts();
     this.scene.add(this.carGroup);
 
     this.sun = sun;
@@ -132,6 +144,7 @@ export class DriveScene {
      */
     const grassTexture = makeGrassTexture();
     const terrainGeometry = buildTerrainGeometry(this.options.geometry);
+    this.terrainField = prepareTerrain(this.options.geometry);
     const grass = new THREE.Mesh(
       terrainGeometry,
       new THREE.MeshStandardMaterial({
@@ -211,57 +224,39 @@ export class DriveScene {
     );
     this.scene.add(startLine);
 
-    // Braking boards: 150 / 100 / 50 m before every corner, on the outside of
-    // the turn, facing back down the track. On a circuit you cannot see across,
-    // these are what make a braking point a number instead of a guess.
-    const boardMaterialCache = new Map<number, THREE.Material>();
-    for (const corner of geometry.corners) {
-      const outside = corner.direction === 'left' ? -1 : 1;
-      for (const distance of [150, 100, 50]) {
-        const s = corner.startS - distance;
-        if (s < 10) continue;
-        const index = Math.min(geometry.samples.length - 1, Math.max(0, Math.round(s / (geometry.samples[1]!.s - geometry.samples[0]!.s))));
-        const sample = geometry.samples[index]!;
-        const { nx, nz } = sampleNormal(sample);
-        const offset = outside * (width / 2 + 3.4);
-        let material = boardMaterialCache.get(distance);
-        if (!material) {
-          const texture = makeBoardTexture(String(distance));
-          material = new THREE.MeshStandardMaterial({
-            map: texture ?? null,
-            color: texture ? 0xffffff : 0xe8eef6,
-            roughness: 0.75,
-          });
-          boardMaterialCache.set(distance, material);
-        }
-        const board = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.35, 0.1), material);
-        board.position.set(
-          sample.x + nx * offset,
-          sample.elevationM + 1.1,
-          toRenderZ(sample.z + nz * offset),
-        );
-        // Face back down the track, towards the car that is about to brake.
-        board.rotation.y = sample.heading - Math.PI / 2;
-        board.castShadow = true;
-        this.scene.add(board);
-      }
-    }
-
-    // Distance markers every 250 m on the left, so a driver can count down to a
-    // corner without a HUD.
+    // Braking boards and distance markers. They are built from the same list
+    // the physics collides with (`signPosts`), so a board that is where the car
+    // hits it is a board that falls over when the car hits it.
+    const boardMaterials = new Map<number, THREE.Material>();
     const markerMaterial = new THREE.MeshStandardMaterial({ color: 0xe8eef6, roughness: 0.8 });
-    const step = geometry.samples[1]!.s - geometry.samples[0]!.s;
-    for (let s = 250; s < geometry.lengthM; s += 250) {
-      const sample = geometry.samples[Math.round(s / step) % geometry.samples.length]!;
-      const { nx, nz } = sampleNormal(sample);
-      const marker = new THREE.Mesh(new THREE.BoxGeometry(0.22, 1.6, 0.22), markerMaterial);
-      marker.position.set(
-        sample.x + nx * (width / 2 + 2.2),
-        sample.elevationM + 0.8,
-        toRenderZ(sample.z + nz * (width / 2 + 2.2)),
-      );
-      marker.castShadow = true;
-      this.scene.add(marker);
+    for (const post of signPosts(geometry)) {
+      if (post.kind === 'marker') {
+        const marker = new THREE.Mesh(new THREE.BoxGeometry(0.22, 1.6, 0.22), markerMaterial);
+        marker.position.set(post.x, this.groundHeight(post.x, post.z) + 0.8, toRenderZ(post.z));
+        marker.rotation.y = post.heading;
+        marker.castShadow = true;
+        this.signMeshes[post.index] = marker;
+        this.scene.add(marker);
+        continue;
+      }
+      const distance = Number(post.kind.split('-')[1]);
+      let material = boardMaterials.get(distance);
+      if (!material) {
+        const texture = makeBoardTexture(String(distance));
+        material = new THREE.MeshStandardMaterial({
+          map: texture ?? null,
+          color: texture ? 0xffffff : 0xe8eef6,
+          roughness: 0.75,
+        });
+        boardMaterials.set(distance, material);
+      }
+      const board = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.35, 0.1), material);
+      board.position.set(post.x, this.groundHeight(post.x, post.z) + 1.1, toRenderZ(post.z));
+      // Face back down the track, towards the car that is about to brake.
+      board.rotation.y = post.heading;
+      board.castShadow = true;
+      this.signMeshes[post.index] = board;
+      this.scene.add(board);
     }
 
     // Everything that is not asphalt: gravel traps, Armco, marshal posts, pit
@@ -270,6 +265,61 @@ export class DriveScene {
     const dressing = buildTrackDressing(geometry);
     this.scene.add(dressing.group);
     this.dressingCounts = dressing.counts;
+  }
+
+  /** Ground height at a world point, for props that stand on the terrain. */
+  private groundHeight(x: number, z: number): number {
+    return this.terrainField ? terrainHeightAt(this.terrainField, x, z) : 0;
+  }
+
+  /**
+   * A clipped board is knocked flat. Pure presentation: the physics already
+   * registered the contact the moment it happened.
+   */
+  private knockSign(index: number): void {
+    if (this.knocked.has(index)) return;
+    this.knocked.add(index);
+    const mesh = this.signMeshes[index];
+    if (!mesh) return;
+    mesh.rotation.z = Math.PI / 2.2;
+    mesh.position.y -= 0.35;
+  }
+
+  /** Named parts, so damage can hide exactly the thing that fell off. */
+  private collectParts(): void {
+    for (const name of ['nose', 'splitter', 'rear-wing', 'diffuser', 'front-endplate-left', 'front-endplate-right', 'mirror-left', 'mirror-right']) {
+      const part = this.carGroup.getObjectByName(name);
+      if (part) this.parts.set(name, part);
+    }
+  }
+
+  /**
+   * Show the damage. Detached parts disappear, paint gets scuffed and darker,
+   * a bent corner sits at an angle. This is presentation only — the physics gets
+   * its numbers from the session, not from here.
+   */
+  applyDamage(damage: {
+    detached: readonly string[];
+    panels: Record<string, number>;
+    suspension: readonly number[];
+    bodyWear: number;
+  }): void {
+    for (const [name, part] of this.parts) {
+      part.visible = !damage.detached.includes(name);
+    }
+    // Paint: a scuffed car is duller and darker where it hit things.
+    const wear = Math.min(1, Math.max(damage.bodyWear, 0));
+    if (this.bodyMaterial && Math.abs(wear - this.wear) > 0.01) {
+      this.wear = wear;
+      this.bodyMaterial.color.setHex(this.bodyAccent).multiplyScalar(1 - 0.35 * wear);
+      this.bodyMaterial.roughness = 0.35 + 0.5 * wear;
+    }
+    // A bent suspension corner leans the wheel in, which reads instantly.
+    damage.suspension.forEach((bend, index) => {
+      const pivot = this.wheelPivots[index];
+      if (!pivot) return;
+      pivot.rotation.z = -Math.min(0.35, bend * 0.4) * (index % 2 === 0 ? 1 : -1);
+    });
   }
 
   private buildCar(): void {
@@ -292,6 +342,8 @@ export class DriveScene {
     const widthBody = proportions.widthM;
     const height = proportions.heightM;
 
+    this.bodyMaterial = bodyMaterial;
+    this.bodyAccent = accent;
     const hull = new THREE.Mesh(new THREE.BoxGeometry(length, height * 0.55, widthBody), bodyMaterial);
     hull.position.y = height * 0.42;
     hull.castShadow = true;
@@ -300,7 +352,32 @@ export class DriveScene {
     const nose = new THREE.Mesh(new THREE.BoxGeometry(length * 0.34, height * 0.32, widthBody * 0.82), bodyMaterial);
     nose.position.set(length * 0.42, height * 0.3, 0);
     nose.castShadow = true;
+    nose.name = 'nose';
     this.carGroup.add(nose);
+
+    // Parts that can be torn off. Each one is named after the damage model's id,
+    // so `applyDamage` never has to keep a second list in sync.
+    const splitter = new THREE.Mesh(new THREE.BoxGeometry(length * 0.3, 0.05, widthBody * 0.95), darkMaterial);
+    splitter.position.set(length * 0.52, height * 0.12, 0);
+    splitter.name = 'splitter';
+    this.carGroup.add(splitter);
+
+    for (const side of [-1, 1]) {
+      const endplate = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.16, 0.04), darkMaterial);
+      endplate.position.set(length * 0.55, height * 0.4, (side * widthBody) / 2);
+      endplate.name = side > 0 ? 'front-endplate-left' : 'front-endplate-right';
+      this.carGroup.add(endplate);
+
+      const mirror = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.1, 0.2), darkMaterial);
+      mirror.position.set(length * 0.1, height * 0.72, (side * widthBody) / 2.1);
+      mirror.name = side > 0 ? 'mirror-left' : 'mirror-right';
+      this.carGroup.add(mirror);
+    }
+
+    const diffuser = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.14, widthBody * 0.8), darkMaterial);
+    diffuser.position.set(-length * 0.52, height * 0.14, 0);
+    diffuser.name = 'diffuser';
+    this.carGroup.add(diffuser);
 
     const cabin = new THREE.Mesh(new THREE.BoxGeometry(length * 0.36, height * 0.42, widthBody * 0.7), glassMaterial);
     cabin.position.set(-length * 0.04, height * 0.78, 0);
@@ -310,6 +387,7 @@ export class DriveScene {
     const wing = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.06, widthBody * 1.02), darkMaterial);
     wing.position.set(-length * 0.46, height * 0.95, 0);
     wing.castShadow = true;
+    wing.name = 'rear-wing';
     this.carGroup.add(wing);
 
     for (const side of [-1, 1]) {
@@ -383,9 +461,20 @@ export class DriveScene {
     wheels: Array<{ angularSpeedRad: number; radiusM: number }>;
     gear: number;
     rpm: number;
+    /** Sign posts the car has knocked over, by index. */
+    knockedSigns?: readonly number[];
+    /** Present once the session knows about damage. */
+    damage?: {
+      detached: readonly string[];
+      panels: Record<string, number>;
+      suspension: readonly number[];
+      bodyWear: number;
+    };
   }, dt: number): void {
     if (this.disposed) return;
 
+    if (state.damage) this.applyDamage(state.damage);
+    for (const index of state.knockedSigns ?? []) this.knockSign(index);
     this.carGroup.position.set(state.x, state.elevationM, toRenderZ(state.z));
     this.carGroup.rotation.y = state.yaw;
     // Pitch the body with longitudinal load for a little life (visual only).

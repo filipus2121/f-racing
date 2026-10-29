@@ -161,6 +161,43 @@ export function openDriveMode(options: DriveModeOptions): void {
     ]),
   );
 
+  /* -------------------------------------------------------------- damage -- */
+  // One bar per system, plus the scuff counter. A car that is bent has to look
+  // bent in the HUD, not just drive worse.
+  const damageBars = new Map<string, { fill: HTMLElement; value: HTMLElement }>();
+  const damageSystems: Array<[string, string]> = [
+    ['body', t('drive.damage.body')],
+    ['aero', t('drive.damage.aero')],
+    ['suspension', t('drive.damage.suspension')],
+    ['engine', t('drive.damage.engine')],
+  ];
+  const damageRows = damageSystems.map(([id, label]) => {
+    const fill = h('div', { class: 'drive-damage-fill' });
+    const value = h('span', { class: 'drive-damage-value', text: '0%' });
+    damageBars.set(id, { fill, value });
+    return h('div', { class: 'drive-damage-row', attrs: { 'data-system': id } }, [
+      h('span', { class: 'drive-damage-label', text: label }),
+      h('div', { class: 'drive-damage-track' }, [fill]),
+      value,
+    ]);
+  });
+  const scuffValue = h('span', { class: 'drive-damage-scuffs', text: '0' });
+  const damagePanel = h('div', { class: 'drive-panel drive-damage' }, [
+    h('div', { class: 'micro', text: t('drive.damage.title') }),
+    ...damageRows,
+    h('div', { class: 'drive-damage-row' }, [
+      h('span', { class: 'drive-damage-label', text: t('drive.damage.scuffs') }),
+      scuffValue,
+    ]),
+  ]);
+  const damageToast = h('div', { class: 'drive-damage-toast' });
+  damageToast.style.display = 'none';
+  let toastUntil = 0;
+
+  const aeroValue = h('span', { class: 'drive-aero-value', text: '0 kg' });
+  const wakeBadge = h('span', { class: 'drive-wake', text: t('drive.tow') });
+  wakeBadge.style.display = 'none';
+
   const pausePanel = h('div', { class: 'drive-pause' }, [
     h('div', { class: 'drive-pause-card' }, [
       h('h2', { class: 'modal-title', text: t('drive.paused') }),
@@ -188,6 +225,11 @@ export function openDriveMode(options: DriveModeOptions): void {
             h('strong', {}, [lapValue, h('span', { class: 'drive-lap-sep', text: '/' }), lapTotal]),
           ]),
           fuelValue,
+          h('div', { class: 'drive-aero' }, [
+            h('span', { class: 'micro', text: t('drive.downforce') }),
+            aeroValue,
+            wakeBadge,
+          ]),
           h('div', { class: 'drive-map' }, [h('div', { class: 'micro', text: t('drive.trackMap') }), trackMapSvg]),
         ]),
         guidePanel,
@@ -204,6 +246,7 @@ export function openDriveMode(options: DriveModeOptions): void {
           h('div', { class: 'micro', text: t('drive.tyres') }),
           h('div', { class: 'drive-tyre-grid' }, tyreRows),
         ]),
+        damagePanel,
         h('div', { class: 'drive-cluster' }, [
           h('div', { class: 'drive-rpm' }, [rpmFill, h('div', { class: 'drive-rpm-label' }, [rpmLabel, h('span', { class: 'micro', text: ` ${t('drive.rpm')}` })])]),
           h('div', { class: 'drive-gear-speed' }, [
@@ -223,6 +266,7 @@ export function openDriveMode(options: DriveModeOptions): void {
         ]),
       ]),
     ]),
+    damageToast,
     pausePanel,
   ]);
 
@@ -252,6 +296,10 @@ export function openDriveMode(options: DriveModeOptions): void {
   void engineAudio.ensure();
   const soundBadge = h('span', { class: 'drive-sound', text: t('drive.sound.on') });
   fpsBadge.after(soundBadge);
+
+  // Sign posts the car has already knocked down; the renderer needs the list
+  // so they stay down for the rest of the session.
+  const knockedSigns: number[] = [];
 
   let paused = false;
   let last = performance.now();
@@ -304,6 +352,38 @@ export function openDriveMode(options: DriveModeOptions): void {
     document.body.classList.remove('is-driving');
   };
 
+  /** Paint the damage bars. Any value above zero is a car that is not right. */
+  const updateDamage = (damage: ReturnType<DriveSession['update']>['damage'], now: number) => {
+    const panels = Object.values(damage.panels);
+    const body = Math.max(0, ...panels);
+    const aero = Math.max(damage.aero.front, damage.aero.rear, damage.aero.floor);
+    const suspension = Math.max(...damage.suspension);
+    const engine = Math.max(damage.engine, damage.gearbox);
+    const values: Record<string, number> = { body, aero, suspension, engine };
+    for (const [id, { fill, value }] of damageBars) {
+      const amount = Math.min(1, values[id] ?? 0);
+      fill.style.width = `${(amount * 100).toFixed(0)}%`;
+      fill.classList.toggle('is-bad', amount > 0.55);
+      fill.classList.toggle('is-warn', amount > 0.2 && amount <= 0.55);
+      value.textContent = `${Math.round(amount * 100)}%`;
+    }
+    scuffValue.textContent = String(damage.scuffs);
+    damagePanel.classList.toggle('is-damaged', damage.total > 0.05);
+    if (now > toastUntil) damageToast.style.display = 'none';
+  };
+
+  const partName = (part: string): string => {
+    const key = `drive.part.${part.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase())}` as I18nKey;
+    return t(key);
+  };
+
+  const showToast = (text: string, tone: 'warn' | 'bad', now: number) => {
+    damageToast.textContent = text;
+    damageToast.dataset.tone = tone;
+    damageToast.style.display = 'block';
+    toastUntil = now + 3800;
+  };
+
   const frame = (now: number) => {
     if (disposed) return;
     const dt = Math.min(0.1, (now - last) / 1000);
@@ -323,6 +403,28 @@ export function openDriveMode(options: DriveModeOptions): void {
       shiftUp: driveInput.shiftUp,
       shiftDown: driveInput.shiftDown,
     });
+
+    // Damage first: it is what the player hears and sees, and it changes what
+    // the car does next frame.
+    for (const event of state.events) {
+      if (event.type === 'impact') {
+        engineAudio.crash(0.35 + 0.65 * event.intensity);
+        if (event.intensity > 0.45) showToast(t('drive.toast.impact'), 'bad', now);
+      } else if (event.type === 'scuff') {
+        engineAudio.scrape(0.3 + 0.7 * event.intensity);
+      } else if (event.type === 'sign' && event.sign !== undefined) {
+        // A braking board is a bang and a bit of paint, not a crash.
+        knockedSigns.push(event.sign);
+        engineAudio.crash(0.2 + 0.3 * event.intensity);
+        engineAudio.scrape(0.4);
+      } else if (event.type === 'detached' && event.part) {
+        engineAudio.crash(0.5);
+        showToast(`${t('drive.toast.lost')}: ${partName(event.part)}`, 'bad', now);
+      } else if (event.type === 'write-off') {
+        showToast(t('drive.toast.writeOff'), 'bad', now);
+      }
+    }
+    updateDamage(state.damage, now);
 
     lastSpeedMs = state.telemetry.speedMs;
     input.setForceFeedback(state.feedback);
@@ -344,6 +446,8 @@ export function openDriveMode(options: DriveModeOptions): void {
         })),
         gear: state.telemetry.gear,
         rpm: state.telemetry.rpm,
+        damage: state.damage,
+        knockedSigns,
       },
       dt,
     );
@@ -429,6 +533,12 @@ export function openDriveMode(options: DriveModeOptions): void {
     sourceBadge.textContent = labels[driveInput.source] ?? t('drive.source.none');
     sourceBadge.dataset.source = driveInput.source;
     fuelValue.textContent = `${t('drive.fuel')} ${telemetry.fuelL.toFixed(1)} L`;
+    // Downforce in kilograms is how a driver talks about it, and it is the
+    // number that falls when the front end has been into a wall.
+    aeroValue.textContent = `${Math.round(telemetry.aeroDownforceN / 9.81)} kg`;
+    aeroValue.classList.toggle('is-low', telemetry.aeroDownforceN / 9.81 < 200 && Math.abs(telemetry.speedMs) > 30);
+    wakeBadge.style.display = telemetry.wake > 0.05 ? 'inline-flex' : 'none';
+    if (telemetry.wake > 0.05) wakeBadge.textContent = `${t('drive.tow')} ${Math.round(telemetry.wake * 100)}%`;
 
     // Where to go next.
     const corner = nextCorner(geometry, timing.s);

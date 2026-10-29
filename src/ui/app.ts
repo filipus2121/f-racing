@@ -320,7 +320,7 @@ export function mountApp(root: HTMLElement): void {
     h('div', { class: 'brand-mark' }),
     h('div', { class: 'brand-text' }, [
       h('div', { class: 'brand-name', text: 'F-RACING' }),
-      h('div', { class: 'brand-sub', text: 'alpha 0.7' }),
+      h('div', { class: 'brand-sub', text: 'alpha 0.8' }),
     ]),
   ]);
 

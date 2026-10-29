@@ -142,13 +142,17 @@ for (const trackId of ['volkovo', 'monza']) {
     `${label}: autopilot stays on the asphalt`,
     `max ${stats.maxLateral.toFixed(1)} m from centre, half-width ${(geometry.spec.widthM / 2).toFixed(1)} m`,
   );
+  // A clean lap must leave the car untouched. If the wall or a sign post can be
+  // "hit" while driving properly, every lap will quietly accumulate damage and
+  // nobody will ever be able to tell what they actually did wrong.
+  check(session.damage.total === 0 && session.damage.scuffs === 0, `${label}: a clean lap does no damage`, `${session.damage.total.toFixed(3)}, ${session.damage.scuffs} scuffs`);
 }
 
 /* ------------------------------------------------------------- off track -- */
 {
   // Drive straight off the start line: the session must notice, drop the grip
   // multiplier and raise the flag.
-  const session = makeSession('volkovo', 'kite-roadster');
+  const session = makeSession('volkovo', 'falcon-gt3r');
   const dt = 1 / 120;
   let sawOffTrack = false;
   let gripWhileOff = null;
@@ -166,7 +170,7 @@ for (const trackId of ['volkovo', 'monza']) {
 
 /* ------------------------------------------------------------ fixed step -- */
 {
-  const session = makeSession('monza', 'marlin-tcr');
+  const session = makeSession('monza', 'falcon-gt3r');
   // A huge frame delta (a stutter, or a tab coming back) must not teleport the
   // car: the accumulator is capped at a quarter second of simulation.
   const before = session.vehicle.telemetry({ steer: 0, throttle: 0, brake: 0 }).x;
@@ -183,7 +187,7 @@ for (const trackId of ['volkovo', 'monza']) {
 
 /* ----------------------------------------------------------- reset/state -- */
 {
-  const session = makeSession('volkovo', 'vesper-f4');
+  const session = makeSession('volkovo', 'falcon-gt3r');
   for (let i = 0; i < 600; i += 1) session.update(1 / 120, { steer: 0.2, throttle: 0.5, brake: 0 });
   session.reset();
   const telemetry = session.vehicle.telemetry({ steer: 0, throttle: 0, brake: 0 });
@@ -193,13 +197,101 @@ for (const trackId of ['volkovo', 'monza']) {
   check(session.timing.currentS < 0.2, 'reset restarts the lap clock');
 }
 
+
+/* ------------------------------------------------------------ damage --- */
+{
+  // Aim the car at the Armco and let it hit. The session must clamp it back
+  // inside the barrier — and the barrier it hits has to be the one the renderer
+  // draws, which is why both read core/trackside.ts.
+  const { TRACKSIDE, barrierAt } = require('./.out/core/src/core/trackside.js');
+  const session = makeSession('monza', 'falcon-gt3r');
+  const sample = session.geometry.samples[120];
+  const lateral = -19;
+  session.vehicle.x = sample.x + -Math.sin(sample.heading) * lateral;
+  session.vehicle.z = sample.z + Math.cos(sample.heading) * lateral;
+  session.vehicle.yaw = sample.heading - Math.PI / 2;
+  const speed = 12; // 43 km/h sideways into the wall
+  session.vehicle.vx = Math.cos(session.vehicle.yaw) * speed;
+  session.vehicle.vy = Math.sin(session.vehicle.yaw) * speed;
+
+  let frame = session.update(1 / 60, { steer: 0, throttle: 0, brake: 0 });
+  let sawImpact = frame.events.some((event) => event.type === 'impact');
+  let maxLateral = Math.abs(frame.timing.lateralM);
+  for (let i = 0; i < 120; i += 1) {
+    frame = session.update(1 / 60, { steer: 0, throttle: 0, brake: 0 });
+    sawImpact = sawImpact || frame.events.some((event) => event.type === 'impact');
+    maxLateral = Math.max(maxLateral, Math.abs(frame.timing.lateralM));
+  }
+
+  const limit = TRACKSIDE.barrierM - 0.95;
+  check(sawImpact, 'hitting the Armco is reported as an impact');
+  check(maxLateral <= limit + 1.2, 'the car is never left outside the barrier', `${maxLateral.toFixed(1)} m vs ${limit} m`);
+  check(frame.damage.total > 0.2, 'a 43 km/h hit into the wall does real damage', frame.damage.total.toFixed(2));
+  check(frame.damage.scuffs > 0, 'and leaves paint on the barrier', `${frame.damage.scuffs} scuffs`);
+  check(session.vehicle.damageEffects.aero.front > 0.05, 'the aero map the physics uses is damaged too', session.vehicle.damageEffects.aero.front.toFixed(2));
+  check(session.vehicle.damageEffects.grip.some((grip) => grip < 0.95), 'and at least one wheel grips less than new');
+
+  // A reset is a new car: no team repairs a car by teleporting it.
+  session.reset();
+  check(frame.damage.total > 0, 'the damage was real before the reset', frame.damage.total.toFixed(2));
+  const afterReset = session.update(1 / 60, { steer: 0, throttle: 0, brake: 0 });
+  check(afterReset.damage.total === 0 && afterReset.damage.scuffs === 0, 'reset puts a straight car back on the grid');
+
+  // Light contact: drive along the wall and it should scuff, not destroy.
+  const graze = makeSession('volkovo', 'falcon-gt3r');
+  const gs = graze.geometry.samples[200];
+  const gl = -(TRACKSIDE.barrierM - 1.05);
+  graze.vehicle.x = gs.x + -Math.sin(gs.heading) * gl;
+  graze.vehicle.z = gs.z + Math.cos(gs.heading) * gl;
+  graze.vehicle.yaw = gs.heading - 0.05; // a shallow angle along the wall
+  graze.vehicle.vx = Math.cos(gs.heading) * 40;
+  graze.vehicle.vy = Math.sin(gs.heading) * 40;
+  let grazeFrame = graze.update(1 / 60, { steer: 0, throttle: 0.4, brake: 0 });
+  for (let i = 0; i < 60; i += 1) grazeFrame = graze.update(1 / 60, { steer: 0, throttle: 0.4, brake: 0 });
+  check(grazeFrame.damage.total < 0.25, 'a shallow brush along the wall is a scare, not a crash', grazeFrame.damage.total.toFixed(2));
+  check(grazeFrame.damage.scuffs > 0, 'but it still marks the paint', `${grazeFrame.damage.scuffs} scuffs`);
+
+  // Clipping a braking board: a micro collision that leaves a mark and knocks
+  // the board over, without ending the session.
+  const { signPosts } = require('./.out/core/src/core/trackside.js');
+  const signs = signPosts(session.geometry);
+  const board = signs.find((post) => post.kind === 'board-100');
+  check(Boolean(board), 'braking boards are placed by the shared list');
+  const clip = makeSession('monza', 'falcon-gt3r');
+  // Two metres before the board, pointing at it along the track.
+  const trackHeading = sampleAt(clip.geometry, board.s).heading;
+  clip.vehicle.x = board.x - Math.cos(trackHeading) * 2;
+  clip.vehicle.z = board.z - Math.sin(trackHeading) * 2;
+  clip.vehicle.yaw = trackHeading;
+  clip.vehicle.vx = Math.cos(trackHeading) * 30;
+  clip.vehicle.vy = Math.sin(trackHeading) * 30;
+  let clipFrame = null;
+  let signEvent = null;
+  for (let i = 0; i < 20 && !signEvent; i += 1) {
+    clipFrame = clip.update(1 / 60, { steer: 0, throttle: 0, brake: 0 });
+    signEvent = clipFrame.events.find((event) => event.type === 'sign') ?? null;
+  }
+  check(Boolean(signEvent), 'clipping a braking board at 108 km/h is detected');
+  check(signEvent && signEvent.sign === board.index, 'and it is the board that was hit', signEvent?.sign);
+  check(clipFrame.damage.scuffs > 0, 'the paint is marked by a board', `${clipFrame.damage.scuffs} scuffs`);
+  check(clipFrame.damage.total < 0.3, 'but a board does not wreck the car', clipFrame.damage.total.toFixed(2));
+  const again = clip.update(1 / 60, { steer: 0, throttle: 0, brake: 0 });
+  check(!again.events.some((event) => event.type === 'sign'), 'the same board cannot be hit twice');
+
+  // The tyre wall stands in front of the Armco inside a gravel trap.
+  const { gravelRuns } = require('./.out/core/src/core/trackside.js');
+  const run = gravelRuns(session.geometry)[0];
+  const wall = barrierAt(session.geometry, (run.fromS + run.toS) / 2, run.side);
+  check(wall.kind === 'tyre-wall', 'inside the gravel the car hits tyres first', wall.kind);
+}
+
 /* -------------------------------------------------------------- physics -- */
 {
-  const session = makeSession('monza', 'ikarus-p3');
+  const session = makeSession('monza', 'falcon-gt3r');
   const frame = session.update(1 / 60, { steer: 0, throttle: 1, brake: 0 });
   check(Number.isFinite(frame.telemetry.speedMs), 'session telemetry is finite');
-  const vehicle = new Vehicle(getCar('ikarus-p3'), {
-    setup: defaultSetup(getCar('ikarus-p3'), session.geometry),
+  const vehicle = new Vehicle(getCar('falcon-gt3r'), {
+    setup: defaultSetup(getCar('falcon-gt3r'), session.geometry),
     surfaceGrip: 1,
     airTempC: 20,
     trackTempC: 30,
