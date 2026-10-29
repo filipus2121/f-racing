@@ -148,7 +148,7 @@ for (const trackId of ['volkovo', 'monza']) {
 {
   // Drive straight off the start line: the session must notice, drop the grip
   // multiplier and raise the flag.
-  const session = makeSession('kestrel-bay', 'kite-roadster');
+  const session = makeSession('volkovo', 'kite-roadster');
   const dt = 1 / 120;
   let sawOffTrack = false;
   let gripWhileOff = null;
@@ -166,7 +166,7 @@ for (const trackId of ['volkovo', 'monza']) {
 
 /* ------------------------------------------------------------ fixed step -- */
 {
-  const session = makeSession('aurelia', 'marlin-tcr');
+  const session = makeSession('monza', 'marlin-tcr');
   // A huge frame delta (a stutter, or a tab coming back) must not teleport the
   // car: the accumulator is capped at a quarter second of simulation.
   const before = session.vehicle.telemetry({ steer: 0, throttle: 0, brake: 0 }).x;
@@ -183,7 +183,7 @@ for (const trackId of ['volkovo', 'monza']) {
 
 /* ----------------------------------------------------------- reset/state -- */
 {
-  const session = makeSession('nordkap', 'vesper-f4');
+  const session = makeSession('volkovo', 'vesper-f4');
   for (let i = 0; i < 600; i += 1) session.update(1 / 120, { steer: 0.2, throttle: 0.5, brake: 0 });
   session.reset();
   const telemetry = session.vehicle.telemetry({ steer: 0, throttle: 0, brake: 0 });
@@ -195,7 +195,7 @@ for (const trackId of ['volkovo', 'monza']) {
 
 /* -------------------------------------------------------------- physics -- */
 {
-  const session = makeSession('sable-ridge', 'ikarus-p3');
+  const session = makeSession('monza', 'ikarus-p3');
   const frame = session.update(1 / 60, { steer: 0, throttle: 1, brake: 0 });
   check(Number.isFinite(frame.telemetry.speedMs), 'session telemetry is finite');
   const vehicle = new Vehicle(getCar('ikarus-p3'), {

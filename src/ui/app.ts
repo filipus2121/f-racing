@@ -14,6 +14,7 @@ import { renderSettings } from './screens/settings';
 import { renderProfile } from './screens/profile';
 import { stopGarageShowroom } from './screens/garage';
 import { openDriveMode, isDriveModeOpen } from './screens/drive';
+import { engineAudio } from '../audio/engineAudio';
 
 interface NavEntry {
   id: MenuSectionId;
@@ -319,7 +320,7 @@ export function mountApp(root: HTMLElement): void {
     h('div', { class: 'brand-mark' }),
     h('div', { class: 'brand-text' }, [
       h('div', { class: 'brand-name', text: 'F-RACING' }),
-      h('div', { class: 'brand-sub', text: 'alpha 0.6' }),
+      h('div', { class: 'brand-sub', text: 'alpha 0.7' }),
     ]),
   ]);
 
@@ -337,6 +338,29 @@ export function mountApp(root: HTMLElement): void {
     canvas.remove();
     menuScene = null;
   }
+
+  // Menu feedback: one delegated listener rather than a handler in every
+  // screen. Browsers only allow audio after a gesture, so the very click that
+  // starts the sound is the gesture that unlocks the context.
+  let lastHover: Element | null = null;
+  const onMenuPointerDown = (event: Event) => {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    if (!target.closest('button, [role="button"], .rail-item, .pick, .track-tile, input[type="range"]')) return;
+    void engineAudio.ensure().then((ok) => {
+      if (ok) engineAudio.uiClick('click');
+    });
+  };
+  const onMenuHover = (event: Event) => {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const control = target.closest('button, .rail-item, .track-tile, .pick');
+    if (!control || control === lastHover) return;
+    lastHover = control;
+    engineAudio.uiClick('hover');
+  };
+  document.addEventListener('pointerdown', onMenuPointerDown, true);
+  document.addEventListener('pointerover', onMenuHover, true);
 
   let lastTrackId = '';
   let lastReduceMotion: boolean | null = null;

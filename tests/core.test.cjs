@@ -49,7 +49,7 @@ const base = {
   version: 1,
   profile: { driverName: 'Test Driver', countryCode: 'BY', number: 21, team: 'Test', licence: 'd', irating: 1500, safetyRating: 2.8, starts: 1, wins: 0, podiums: 0, poles: 0 },
   settings: { language: 'ru', units: 'metric', physicsHz: 1000, renderQuality: 'high', fovDeg: 58, cameraShakePct: 45, masterVolume: 80, engineVolume: 85, tyreVolume: 70, spotterVolume: 75, showTelemetryHud: true, reducedMotion: false, assists: { autoClutch: true, autoBlip: true, stabilityControl: false, antiLockBrakes: true, tractionControl: false } },
-  selection: { carId: 'falcon-gt3r', trackId: 'aurelia' },
+  selection: { carId: 'falcon-gt3r', trackId: 'monza' },
   setups: {},
   quickRace: { opponents: 12, difficulty: 62, laps: 12, weatherId: 'dry-clear', timeOfDay: '14:00', discipline: 70 },
   weekend: { sessions: defaultWeekendSessions(12), weatherId: 'dry-overcast', timeOfDay: '11:00', seed: 20260101, dynamicWeather: true, useSharedRuleset: false },
@@ -59,9 +59,9 @@ const base = {
 };
 
 const qr = buildSessionRequest(base, 'quick-race');
-check(qr.car.id === 'falcon-gt3r' && qr.track.id === 'aurelia', 'quick race carries selection');
+check(qr.car.id === 'falcon-gt3r' && qr.track.id === 'monza', 'quick race carries selection');
 check(qr.sessions.length === 1 && qr.sessions[0].laps === 12, 'quick race has one 12-lap race');
-check(qr.seed === seedFromString(`quick-race|falcon-gt3r|aurelia|dry-clear|14:00|62|quick-race:12:0`), 'seed is deterministic');
+check(qr.seed === seedFromString(`quick-race|falcon-gt3r|monza|dry-clear|14:00|62|quick-race:12:0`), 'seed is deterministic');
 check(JSON.stringify(buildSessionRequest(base, 'quick-race').sessions) === JSON.stringify(qr.sessions), 'same state -> same sessions');
 
 const wk = buildSessionRequest(base, 'weekend');
@@ -105,7 +105,7 @@ check(validateConfig(bad, 'quick-race').some(i=>i.key==='validate.scLapWindow' &
     && JSON.stringify(a.sessions) === JSON.stringify(b.sessions)
     && JSON.stringify(a.ruleset) === JSON.stringify(b.ruleset);
   check(same, 'identical state produces an identical seed, rule book and session plan');
-  check(getTrackGeometry('nordkap') === getTrackGeometry('nordkap'), 'track geometry is cached and stable');
+  check(getTrackGeometry('monza') === getTrackGeometry('monza'), 'track geometry is cached and stable');
 }
 
 // World-coordinate continuity across the start line: no jump, no kink.

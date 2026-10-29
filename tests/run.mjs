@@ -35,6 +35,9 @@ try {
   step('test · render');
   run('node', ['tests/render.test.cjs']);
 
+  step('test · audio');
+  run('node', ['tests/audio.test.cjs']);
+
   step('test · drive');
   run('node', ['tests/drive.test.cjs']);
 

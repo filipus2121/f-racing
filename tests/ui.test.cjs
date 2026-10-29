@@ -42,9 +42,9 @@ const clickText = (sel, needle) => {
 mountApp(document.getElementById('app'));
 check($$('.rail-item').length === 6, 'rail has six sections');
 check(text().includes('Быстрая гонка'), 'quick race screen renders by default');
-check($$('.track-tile').length === 6, 'six tracks offered');
+check($$('.track-tile').length === 2, 'two tracks offered');
 check($$('.pick').length >= 5, 'picks rendered');
-check($$('svg.track-map').length >= 6, 'track maps drawn');
+check($$('svg.track-map').length >= 2, `track maps drawn (${$$('svg.track-map').length})`);
 check(text().includes('1 487') || text().includes('1487'), 'profile iRating shown in topbar');
 check(!text().includes('undefined'), 'no literal "undefined" leaked into the UI');
 check(!text().includes('[object Object]'), 'no "[object Object]" leaked into the UI');

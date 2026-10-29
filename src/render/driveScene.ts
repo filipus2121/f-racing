@@ -1,5 +1,9 @@
 import * as THREE from 'three';
 import type { CarSpec, TrackGeometry } from '../core/types';
+import {
+  buildTrackDressing,
+  type DressingCounts,
+} from './trackDressing';
 import { ChaseCamera } from './chaseCamera';
 import {
   buildKerbGeometry,
@@ -63,6 +67,8 @@ export class DriveScene {
   private brakeLights: THREE.Mesh[] = [];
   private chase = new ChaseCamera();
   private chaseTarget = new THREE.Vector3();
+  /** What the dressing generator actually placed; surfaced for tests and HUD. */
+  dressingCounts: DressingCounts | null = null;
 
   private disposed = false;
 
@@ -257,6 +263,13 @@ export class DriveScene {
       marker.castShadow = true;
       this.scene.add(marker);
     }
+
+    // Everything that is not asphalt: gravel traps, Armco, marshal posts, pit
+    // lane, grandstands, trees. The lap is unreadable without them — a road in a
+    // green field gives the eye nothing to measure speed or distance against.
+    const dressing = buildTrackDressing(geometry);
+    this.scene.add(dressing.group);
+    this.dressingCounts = dressing.counts;
   }
 
   private buildCar(): void {
