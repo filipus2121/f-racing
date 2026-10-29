@@ -112,9 +112,18 @@ export class DriveScene {
   private sun: THREE.DirectionalLight;
 
   private buildTerrain(): void {
-    // The ground follows the circuit's elevation profile. A flat plane looks
-    // fine until you check where the road actually is: with ±6 m of elevation
-    // it swallows every downhill section whole.
+    /*
+     * The ground follows the circuit's elevation profile, and it is one
+     * continuous surface from the edge of the asphalt out to the horizon.
+     *
+     * It used to be a heightfield plus a separate huge flat plane at the
+     * terrain's average height. That plane cut straight through the scenery:
+     * 38–49 % of every lap lies below the average, up to 34 m below on Sable
+     * Ridge, so from above it was an opaque green sheet covering half the
+     * circuit, and dipping the camera under it made the world reappear. The
+     * grid now stretches geometrically to the horizon instead, so there is
+     * nothing to intersect.
+     */
     const grassTexture = makeGrassTexture();
     const terrainGeometry = buildTerrainGeometry(this.options.geometry);
     const grass = new THREE.Mesh(
@@ -128,34 +137,6 @@ export class DriveScene {
     );
     grass.receiveShadow = true;
     this.scene.add(grass);
-
-    // Beyond the heightfield, a huge flat plane at the height the terrain
-    // settles to. Without it the world simply ends 320 m away and you look at
-    // the sky below the horizon.
-    const farTexture = grassTexture?.clone() ?? null;
-    if (farTexture) {
-      farTexture.needsUpdate = true;
-      farTexture.repeat.set(200, 200);
-    }
-    const span = Math.max(1, (terrainGeometry.userData.spanM as number) ?? 1000);
-    const far = new THREE.Mesh(
-      new THREE.PlaneGeometry(span * 12, span * 12),
-      new THREE.MeshStandardMaterial({
-        color: farTexture ? 0xffffff : 0x51663c,
-        map: farTexture,
-        roughness: 1,
-        metalness: 0,
-      }),
-    );
-    far.rotation.x = -Math.PI / 2;
-    far.position.set(
-      (this.options.geometry.bounds.minX + this.options.geometry.bounds.maxX) / 2,
-      // A little below the heightfield's edge: at the same height the two
-      // surfaces z-fight into a white shimmer along the horizon.
-      ((terrainGeometry.userData.edgeElevationM as number) ?? 0) - 0.35,
-      toRenderZ((this.options.geometry.bounds.minZ + this.options.geometry.bounds.maxZ) / 2),
-    );
-    this.scene.add(far);
   }
 
   private buildTrack(): void {
