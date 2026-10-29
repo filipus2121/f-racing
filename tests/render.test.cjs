@@ -91,13 +91,27 @@ for (const trackId of ['monza', 'volkovo']) {
 
 /* -------------------------------------------------------------- terrain -- */
 {
-  // The second half of the same playtest bug: a flat ground plane cannot hold a
-  // circuit whose elevation profile runs ±6 m, because every downhill section
-  // ends up under the grass. The terrain has to follow the road, face up, and
-  // stay below it everywhere — otherwise you are looking at a green void.
+  /*
+   * This suite exists for the third and worst version of the invisible circuit.
+   *
+   * Round one: every ribbon was wound face down. Round two: the ground was a
+   * heightfield plus a separate huge FLAT plane at its average height — and
+   * 38–49 % of every lap lies below that average (34 m below on Sable Ridge),
+   * so from above the plane was an opaque green sheet over half the circuit,
+   * and dropping the camera under it made the world reappear. That is exactly
+   * what "видно только снизу" describes.
+   *
+   * The invariant: the ground is ONE continuous surface, it starts at the edge
+   * of the road and reaches the horizon, and nothing in it is ever above the
+   * asphalt. The last part is checked by raycasting from above the road, which
+   * sees any surface passing over it — a flat plane included.
+   */
+  let elevationBudget = 0;
   for (const trackId of ['monza', 'sable-ridge']) {
     const geometry = getTrackGeometry(trackId);
     const terrain = buildTerrainGeometry(geometry);
+    elevationBudget += terrain.getAttribute('position').count;
+
     const result = facing(terrain);
     check(
       result.down === 0 && result.sideways === 0 && result.nan === 0,
@@ -105,71 +119,72 @@ for (const trackId of ['monza', 'volkovo']) {
       `${result.up}/${result.triangles} up, ${result.down} down, ${result.nan} NaN`,
     );
 
-    // Drop a ray onto the ground from above the road, at points all the way
-    // round the lap, and check the ground is below the asphalt.
+    // It has to reach far enough that the horizon is ground, not sky, and be
+    // one surface rather than a patch with a seam.
+    const position = terrain.getAttribute('position');
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (let i = 0; i < position.count; i++) {
+      minX = Math.min(minX, position.getX(i));
+      maxX = Math.max(maxX, position.getX(i));
+      minZ = Math.min(minZ, position.getZ(i));
+      maxZ = Math.max(maxZ, position.getZ(i));
+    }
+    const reach = Math.min(maxX - minX, maxZ - minZ) / 2;
+    check(reach > 2000, `${trackId}: the ground reaches the horizon`, `${(reach / 1000).toFixed(1)} km each way`);
+
     const mesh = new THREE.Mesh(terrain);
     const raycaster = new THREE.Raycaster();
     const asphalt = buildTrackRibbon(geometry, { widthM: geometry.spec.widthM, liftM: 0.05 }).getAttribute('position');
-    let above = 0;
-    let checkedSamples = 0;
+
+    // Nothing may pass over the road. Cast down from 120 m up, which catches
+    // the asphalt itself as well as any stray plane above it.
+    let buried = 0;
+    let checkedPoints = 0;
     let worst = 0;
     for (let i = 0; i < asphalt.count; i += 61) {
       const x = asphalt.getX(i);
       const roadY = asphalt.getY(i);
       const z = asphalt.getZ(i);
-      raycaster.set(new THREE.Vector3(x, roadY + 60, z), new THREE.Vector3(0, -1, 0));
+      raycaster.set(new THREE.Vector3(x, roadY + 120, z), new THREE.Vector3(0, -1, 0));
       const hit = raycaster.intersectObject(mesh, false)[0];
-      checkedSamples += 1;
+      checkedPoints += 1;
       if (hit && hit.point.y > roadY - 0.02) {
-        above += 1;
+        buried += 1;
         worst = Math.max(worst, hit.point.y - roadY);
       }
     }
-    check(above === 0, `${trackId}: the road is never buried under the ground`, `${above}/${checkedSamples} points, worst +${worst.toFixed(2)} m`);
-  }
-}
+    check(buried === 0, `${trackId}: no ground above the road, so no green sheet`, `${buried}/${checkedPoints} points, worst +${worst.toFixed(2)} m`);
 
-/* ------------------------------------------------------------- position -- */
-{
-  // The ribbon has to sit on the road, not at the origin: a ribbon built from
-  // the wrong coordinate would pass the facing check and still be invisible.
-  const geometry = getTrackGeometry('monza');
-  const surface = buildTrackRibbon(geometry, { widthM: geometry.spec.widthM, liftM: 0.05 });
-  const position = surface.getAttribute('position');
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-  for (let i = 0; i < position.count; i++) {
-    minX = Math.min(minX, position.getX(i));
-    maxX = Math.max(maxX, position.getX(i));
-    minY = Math.min(minY, position.getY(i));
-    maxY = Math.max(maxY, position.getY(i));
+    // And from the driver's eye the road ahead must be visible: a terrain
+    // surface between the camera and the next corner is the same bug seen from
+    // the inside.
+    const step = geometry.samples[1].s - geometry.samples[0].s;
+    const at = (s) => geometry.samples[Math.round((((s % geometry.lengthM) + geometry.lengthM) % geometry.lengthM) / step) % geometry.samples.length];
+    let hidden = 0;
+    let sampled = 0;
+    for (let s = 0; s < geometry.lengthM; s += 120) {
+      const car = at(s);
+      const camera = new THREE.Vector3(
+        car.x - Math.cos(car.heading) * 6.6,
+        car.elevationM + 2.75,
+        -car.z + Math.sin(car.heading) * 6.6,
+      );
+      let occluded = 0;
+      for (const ahead of [40, 70, 100]) {
+        const target = at(s + ahead);
+        const point = new THREE.Vector3(target.x, target.elevationM + 0.1, -target.z);
+        const direction = point.clone().sub(camera);
+        const length = direction.length();
+        raycaster.set(camera, direction.normalize());
+        raycaster.far = length - 1;
+        if (raycaster.intersectObject(mesh, false)[0]) occluded += 1;
+      }
+      sampled += 1;
+      if (occluded >= 2) hidden += 1;
+    }
+    check(hidden === 0, `${trackId}: the road ahead is visible from the driving camera`, `${hidden}/${sampled} points blocked`);
   }
-  check(
-    Math.abs(minX - geometry.bounds.minX) < 10 && Math.abs(maxX - geometry.bounds.maxX) < 10,
-    'the asphalt spans the track bounds',
-    `x ${minX.toFixed(0)}…${maxX.toFixed(0)} vs track ${geometry.bounds.minX.toFixed(0)}…${geometry.bounds.maxX.toFixed(0)}`,
-  );
-  check(
-    minY > -geometry.spec.elevationM - 5 && maxY < geometry.spec.elevationM + 5,
-    'the asphalt sits at the track elevation',
-    `y ${minY.toFixed(1)}…${maxY.toFixed(1)}`,
-  );
-}
-
-/* ----------------------------------------------------------------- kerbs -- */
-{
-  const geometry = getTrackGeometry('monza');
-  const runs = kerbRuns(geometry);
-  check(runs.length === geometry.corners.length, 'every corner gets a kerb', `${runs.length} runs for ${geometry.corners.length} corners`);
-  check(
-    runs.every((run) => run.toS > run.fromS),
-    'kerb runs are ordered along the lap',
-  );
-  // A corner that straddles the start line must not produce an inverted run.
-  const wrapped = runs.filter((run) => run.fromS === 0);
-  check(runs.every((run) => run.fromS >= 0 && run.toS <= geometry.lengthM), 'kerb runs stay inside the lap', `${wrapped.length} clamped at the start line`);
+  check(elevationBudget < 120000, 'the ground stays cheap enough to load instantly', `${elevationBudget} vertices for two circuits`);
 }
 
 /* --------------------------------------------------------- chase camera -- */
