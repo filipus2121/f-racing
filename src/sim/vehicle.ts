@@ -1,5 +1,13 @@
 import type { CarSetup, CarSpec, TyreCompoundId } from '../core/types';
 import { Tyre } from './tire';
+import {
+  aeroConstants,
+  computeAero,
+  NO_AERO_DAMAGE,
+  type AeroConstants,
+  type AeroDamage,
+  type WakeSource,
+} from './aero';
 
 /**
  * Four-wheeled vehicle dynamics at a fixed 1 kHz step.
@@ -78,6 +86,34 @@ export interface WheelTelemetry {
   spinning: boolean;
 }
 
+/**
+ * Everything the damage model changes about the car, passed in once per frame.
+ * The vehicle does not know what a panel is — it just gets multipliers.
+ */
+export interface DamageEffects {
+  /** Engine torque multiplier, 0…1. */
+  power: number;
+  /** Gearbox: shift time multiplier, ≥1. */
+  shiftTime: number;
+  /** Per-wheel grip scale, four entries, 0…1. */
+  grip: [number, number, number, number];
+  /** Steering trim from a bent corner, radians. */
+  steerBias: number;
+  /** Extra ride-height loss (a bent floor sits closer to the road). */
+  rideDropM: number;
+  /** Aero damage multipliers. */
+  aero: AeroDamage;
+}
+
+export const NO_DAMAGE_EFFECTS: DamageEffects = {
+  power: 1,
+  shiftTime: 1,
+  grip: [1, 1, 1, 1],
+  steerBias: 0,
+  rideDropM: 0,
+  aero: NO_AERO_DAMAGE,
+};
+
 export interface VehicleTelemetry {
   x: number;
   z: number;
@@ -100,12 +136,15 @@ export interface VehicleTelemetry {
   wheels: WheelTelemetry[];
   aeroDownforceN: number;
   aeroDragN: number;
+  /** Fraction of downforce on the front axle, 0…1. */
+  aeroBalanceFront: number;
+  /** How deep in another car's wake, 0…1 (0 in clean air). */
+  wake: number;
   /** Body slip angle, radians. */
   bodySlipRad: number;
 }
 
 const G = 9.81;
-const RHO = 1.225;
 const FUEL_DENSITY = 0.745;
 const IDLE_FRICTION_FACTOR = 0.085;
 
@@ -181,8 +220,7 @@ export class Vehicle {
   readonly wheelRadiusFront: number;
   readonly wheelRadiusRear: number;
   readonly inertiaYaw: number;
-  readonly downforceK: number;
-  readonly dragK: number;
+
 
   private ax = 0;
   private ay = 0;
@@ -192,6 +230,14 @@ export class Vehicle {
   private driveTorqueRear = 0;
   private aeroDownforceN = 0;
   private aeroDragN = 0;
+  private aeroSideN = 0;
+  private aeroBalance = 0.5;
+  private wake = 0;
+  private readonly aeroK: AeroConstants;
+  private damage: DamageEffects = { ...NO_DAMAGE_EFFECTS, grip: [1, 1, 1, 1] };
+  /** Car ahead: the only thing that can put us in its wake. Null = clean air. */
+  private ahead: WakeSource | null = null;
+  private simTime = 0;
 
   constructor(car: CarSpec, context: VehicleContext) {
     this.car = car;
@@ -215,12 +261,11 @@ export class Vehicle {
     // eats most of the drive torque before it ever reaches the tyre.
     this.engineInertia = car.classId === 'road' ? 0.28 : 0.16;
 
-    const v200 = 200 / 3.6;
-    const wingFactor = lerp(0.72, 1.24, clamp(context.setup.rearWing / 10, 0, 1));
-    const rideFactor = lerp(1.05, 0.93, clamp((context.setup.rideFrontMm - 40) / 110, 0, 1));
-    this.downforceK = ((car.aero.downforceKgAt200 * G * wingFactor * rideFactor) / (v200 * v200));
-    const dragWing = lerp(1.0, 1.14, clamp(context.setup.rearWing / 10, 0, 1));
-    this.dragK = 0.5 * RHO * car.aero.dragCoefficient * dragWing * car.aero.frontalAreaM2;
+    // Aero constants (downforce, drag, balance) come from the aero module: the
+    // same numbers are used by the HUD and by the tests, and the model can now
+    // vary them with yaw, ride height, wake and damage instead of pretending
+    // the car only ever travels in a straight line.
+    this.aeroK = aeroConstants(car, context.setup);
 
     const staticFront = this.massKg * G * this.frontFraction;
     const staticRear = this.massKg * G * (1 - this.frontFraction);
@@ -314,9 +359,22 @@ export class Vehicle {
 
     // ---------------------------------------------------------------- aero --
     const speed = Math.hypot(this.vx, this.vy);
-    this.aeroDownforceN = this.downforceK * speed * speed;
-    this.aeroDragN = this.dragK * speed * speed;
-    const balanceFront = car.aero.balanceFrontPct / 100;
+    this.simTime += dt;
+    const bodySlip = speed > 1 ? Math.atan2(this.vy, Math.max(0.1, Math.abs(this.vx))) : 0;
+    const aero = computeAero(this.aeroK, {
+      speedMs: speed,
+      yawRad: bodySlip,
+      rideHeightM: Math.max(0.02, this.aeroK.rideHeightFrontM - this.damage.rideDropM),
+      timeS: this.simTime,
+      damage: this.damage.aero,
+      ahead: this.ahead,
+    });
+    this.aeroDownforceN = aero.downforceN;
+    this.aeroDragN = aero.dragN;
+    this.aeroSideN = aero.sideForceN;
+    this.aeroBalance = aero.balanceFront;
+    this.wake = aero.wake;
+    const balanceFront = aero.balanceFront;
 
     // --------------------------------------------------------- vertical loads
     const staticFront = this.massKg * G * this.frontFraction;
@@ -354,7 +412,9 @@ export class Vehicle {
     const maxSteer = (car.classId === 'road' ? 0.55 : car.classId === 'tcr' ? 0.48 : 0.38);
     // Steering lock is reduced with speed, as a real rack feels.
     const speedFactor = clamp(1 - speed / 95, 0.32, 1);
-    const steerAngle = clamp(input.steer, -1, 1) * maxSteer * speedFactor;
+    // A bent corner is a permanent steering offset: the car pulls towards the
+    // damaged side even with the wheel straight.
+    const steerAngle = clamp(input.steer, -1, 1) * maxSteer * speedFactor + this.damage.steerBias;
     const steerAngleUsed = steerAngle;
     // Ackermann: the inner wheel turns more than the outer one.
     const ackermann = (this.trackWidthM / 2) / this.wheelbaseM;
@@ -414,8 +474,8 @@ export class Vehicle {
         const canDownshift = roadRpm < downRpm && this.rpm < downRpm * 1.25 && !holdingGear;
         if (wantUpshift && this.gear < ratios.length && !bogged) {
           this.gear += 1;
-          this.shiftTimer = Math.max(gearbox.shiftTimeS, 0.28);
-          this.shiftCut = gearbox.shiftTimeS * 0.6;
+          this.shiftTimer = Math.max(gearbox.shiftTimeS * this.damage.shiftTime, 0.28);
+          this.shiftCut = gearbox.shiftTimeS * this.damage.shiftTime * 0.6;
           this.upshiftLock = 1.1;
         } else if (canDownshift && this.gear > 1) {
           const lower = this.gear - 1;
@@ -424,8 +484,8 @@ export class Vehicle {
           const rpmAfter = roadRpm * (next / current);
           if (rpmAfter < car.engine.redlineRpm * 0.96) {
             this.gear = lower;
-            this.shiftTimer = gearbox.shiftTimeS;
-            this.shiftCut = gearbox.shiftTimeS * 0.5;
+            this.shiftTimer = gearbox.shiftTimeS * this.damage.shiftTime;
+            this.shiftCut = gearbox.shiftTimeS * this.damage.shiftTime * 0.5;
           }
         }
       }
@@ -433,12 +493,12 @@ export class Vehicle {
       if (this.shiftTimer <= 0) {
         if (input.shiftUp && this.gear < ratios.length) {
           this.gear += 1;
-          this.shiftTimer = gearbox.shiftTimeS;
-          this.shiftCut = gearbox.shiftTimeS * 0.6;
+          this.shiftTimer = gearbox.shiftTimeS * this.damage.shiftTime;
+          this.shiftCut = gearbox.shiftTimeS * this.damage.shiftTime * 0.6;
         } else if (input.shiftDown && this.gear > 1) {
           this.gear -= 1;
-          this.shiftTimer = gearbox.shiftTimeS;
-          this.shiftCut = gearbox.shiftTimeS * 0.5;
+          this.shiftTimer = gearbox.shiftTimeS * this.damage.shiftTime;
+          this.shiftCut = gearbox.shiftTimeS * this.damage.shiftTime * 0.5;
         }
       }
     }
@@ -474,14 +534,14 @@ export class Vehicle {
     const throttle = clamp(input.throttle, 0, 1) * (this.shiftCut > 0 ? 0 : 1) * limiterCut;
     const curveTorque = torqueAt(car, this.rpm);
     const frictionTorque = car.engine.peakTorqueNm * IDLE_FRICTION_FACTOR * (0.35 + 0.65 * (this.rpm / car.engine.redlineRpm));
-    this.engineTorqueNm = curveTorque * throttle - frictionTorque * (1 - throttle * 0.55);
+    this.engineTorqueNm = (curveTorque * throttle - frictionTorque * (1 - throttle * 0.55)) * this.damage.power;
 
     // Turbo lag: torque builds over time, stronger at low rpm.
     const lag = car.engine.aspiration === 'turbo' || car.engine.aspiration === 'twin-turbo' ? 0.16 : 0;
     if (lag > 0) {
       const boostTarget = clamp(this.rpm / (car.engine.peakPowerRpm * 0.6), 0, 1);
       this.boost = lerp(this.boost, throttle * boostTarget, clamp(dt / lag, 0, 1));
-      this.engineTorqueNm = curveTorque * this.boost - frictionTorque * (1 - this.boost * 0.55);
+      this.engineTorqueNm = (curveTorque * this.boost - frictionTorque * (1 - this.boost * 0.55)) * this.damage.power;
     }
 
     this.powerKw = (this.engineTorqueNm * this.rpm * 2 * Math.PI) / 60 / 1000;
@@ -615,7 +675,7 @@ export class Vehicle {
           slipRatio: this.wheelSlipRatio[i]!,
           wheelSpeedMs: wheelLongV,
           camberRad: camber,
-          surfaceGrip: this.context.surfaceGrip,
+          surfaceGrip: this.context.surfaceGrip * this.damage.grip[i]!,
           trackTempC: this.context.trackTempC,
         });
 
@@ -690,6 +750,9 @@ export class Vehicle {
       sumFx -= (this.aeroDragN * bodyVx) / speed;
       sumFy -= (this.aeroDragN * bodyVy) / speed;
     }
+    // Yaw pushes the body sideways: the car is a wing pointed partly across the
+    // airflow. Small, but it is the reason a slide does not simply stop.
+    sumFy += this.aeroSideN;
 
     // Stability control. A road car (and a GT3 with its aids switched on) does
     // not add a mystery side force: it brakes individual wheels to twist the
@@ -762,6 +825,62 @@ export class Vehicle {
   }
 
   /**
+   * Damage effects for this frame. The vehicle stays a physics object: it is
+   * told "the engine makes 60 %, this wheel grips 70 %, the nose is bent", and
+   * nothing about panels or bolts.
+   */
+  setDamageEffects(effects: DamageEffects): void {
+    this.damage = effects;
+  }
+
+  get damageEffects(): DamageEffects {
+    return this.damage;
+  }
+
+  /**
+   * The car ahead. Until opponents exist this is always null — the model is the
+   * same one that will run in traffic, not a placeholder that has to be
+   * rewritten the day the first AI car appears.
+   */
+  setCarAhead(source: WakeSource | null): void {
+    this.ahead = source;
+  }
+
+  /**
+   * Hit a wall. `nx, nz` is the normal pointing *away* from the wall, into the
+   * track. Returns how hard it was hit, which is what the damage model needs.
+   */
+  applyWallImpact(
+    nx: number,
+    nz: number,
+    restitution = 0.16,
+    friction = 0.35,
+  ): { closingSpeedMs: number; alongSpeedMs: number } {
+    const normalSpeed = this.vx * nx + this.vy * nz;
+    if (normalSpeed >= 0) return { closingSpeedMs: 0, alongSpeedMs: 0 };
+    const tx = -nz;
+    const tz = nx;
+    const tangentSpeed = this.vx * tx + this.vy * tz;
+    const bounced = -normalSpeed * restitution;
+    const scrubbed = tangentSpeed * (1 - friction);
+    this.vx = nx * bounced + tx * scrubbed;
+    this.vy = nz * bounced + tz * scrubbed;
+    // The wall grabs the car by the corner: it kills rotation as well.
+    this.yawRate *= 0.55;
+    return { closingSpeedMs: -normalSpeed, alongSpeedMs: Math.abs(tangentSpeed) };
+  }
+
+  /** Aero side force currently acting on the body, newtons (+ left). */
+  get aeroSideForce(): number {
+    return this.aeroSideN;
+  }
+
+  /** How deep in another car's wake, 0…1. */
+  get wakeStrength(): number {
+    return this.wake;
+  }
+
+  /**
    * Steering torque the tyres are feeding back, normalised to −1…+1. The front
    * tyres' self-aligning moment is what a wheel physically transmits, so that is
    * what gets sent to force feedback — scaled by a reference torque, because
@@ -824,6 +943,8 @@ export class Vehicle {
       wheels,
       aeroDownforceN: this.aeroDownforceN,
       aeroDragN: this.aeroDragN,
+      aeroBalanceFront: this.aeroBalance,
+      wake: this.wake,
       bodySlipRad: Math.atan2(this.vy, Math.abs(this.vx) + 0.5),
     };
   }

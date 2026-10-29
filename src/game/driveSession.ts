@@ -1,6 +1,8 @@
 import type { CarSpec, TrackGeometry } from '../core/types';
 import { sampleAt } from '../core/track';
-import { Vehicle, type VehicleContext, type VehicleTelemetry } from '../sim/vehicle';
+import { barrierAt, CAR_HALF_WIDTH_M, signPosts, type SignPost } from '../core/trackside';
+import { Vehicle, type DamageEffects, type VehicleContext, type VehicleTelemetry } from '../sim/vehicle';
+import { DamageModel, type DamageSnapshot, type DetachableId, type ImpactPoint } from '../sim/damage';
 
 /**
  * One car on one circuit.
@@ -38,9 +40,23 @@ export interface LapTiming {
   progress: number;
 }
 
+/** Something worth hearing, seeing, or telling the driver about. */
+export interface DriveEvent {
+  type: 'impact' | 'scuff' | 'detached' | 'write-off' | 'sign';
+  /** 0…1 for impacts, 0 for a detach notice. */
+  intensity: number;
+  part?: DetachableId;
+  /** Which sign post was knocked over, if any. */
+  sign?: number;
+}
+
 export interface DriveFrame {
   telemetry: VehicleTelemetry;
   timing: LapTiming;
+  /** Current damage, part by part. */
+  damage: DamageSnapshot;
+  /** Events produced by this frame (impacts, parts falling off). */
+  events: DriveEvent[];
   /** Smoothed force feedback demand from the steering rack, −1…+1. */
   feedback: number;
   /** Track elevation under the car, metres (visual only). */
@@ -64,11 +80,26 @@ export interface DriveSessionOptions {
 const FIXED_DT = 0.001;
 const MAX_CATCH_UP = 0.25;
 
+/** Translate a damage model into the multipliers the physics understands. */
+function damageEffectsOf(damage: DamageModel): DamageEffects {
+  return {
+    power: damage.powerMultiplier,
+    shiftTime: damage.shiftTimeMultiplier,
+    grip: [damage.gripMultiplier(0), damage.gripMultiplier(1), damage.gripMultiplier(2), damage.gripMultiplier(3)],
+    steerBias: damage.steerBias,
+    rideDropM: damage.rideHeightDrop,
+    aero: damage.aeroDamage,
+  };
+}
+
 export class DriveSession {
   readonly vehicle: Vehicle;
   readonly geometry: TrackGeometry;
   readonly car: CarSpec;
   readonly totalLaps: number;
+  readonly damage: DamageModel;
+  /** Small trackside objects that can be clipped, in a stable order. */
+  readonly signs: SignPost[];
 
   private accumulator = 0;
   private sampleIndex = 0;
@@ -83,6 +114,8 @@ export class DriveSession {
     this.geometry = options.geometry;
     this.totalLaps = options.totalLaps ?? 0;
 
+    this.damage = new DamageModel(options.car);
+    this.signs = signPosts(this.geometry);
     const startS = options.startS ?? 0;
     const startSample = sampleAt(this.geometry, startS);
     const startLateral = options.startLateralM ?? 0;
@@ -121,9 +154,15 @@ export class DriveSession {
     return this.totalLaps > 0 && this.lapsCompleted >= this.totalLaps;
   }
 
+  /** Back to the start line with a straight car: a reset is a new car. */
   reset(): void {
     const start = this.geometry.start;
     this.vehicle.resetTo(start.x, start.z, start.heading);
+    this.damage.reset();
+    this.hitSigns.clear();
+    this.posedPrev = false;
+    this.writeOffAnnounced = false;
+    this.vehicle.setDamageEffects(damageEffectsOf(this.damage));
     this.accumulator = 0;
     this.sampleIndex = 0;
     this.prevS = 0;
@@ -154,6 +193,11 @@ export class DriveSession {
   ): DriveFrame {
     const dt = Math.min(realDt, MAX_CATCH_UP);
     this.accumulator += dt;
+    const events: DriveEvent[] = [];
+
+    // Damage is applied for the whole frame: the physics steps at 1 kHz but the
+    // car's condition cannot change inside a frame anyway.
+    this.vehicle.setDamageEffects(damageEffectsOf(this.damage));
 
     let telemetry = this.vehicle.telemetry({
       steer: input.steer,
@@ -177,22 +221,174 @@ export class DriveSession {
       steps += 1;
     }
 
-    const projection = this.project(telemetry);
+    let projection = this.project(telemetry);
     const halfWidth = this.geometry.spec.widthM / 2;
-    const offTrack = Math.abs(projection.lateralM) > halfWidth;
     // Grass, gravel and kerbs all cut grip; the sim asks for a multiplier rather
-    // than knowing anything about surfaces.
-    this.vehicle.setSurfaceGrip(offTrack ? 0.55 : 1);
+    // than knowing anything about surfaces. Gravel is worse than grass: it is
+    // loose, deep and it takes the car with it.
+    const lateral = Math.abs(projection.lateralM);
+    const gravelHere =
+      lateral > halfWidth + 3.9 &&
+      this.gravelAt(projection.s, projection.lateralM > 0 ? 1 : -1);
+    const offTrack = lateral > halfWidth;
+    this.vehicle.setSurfaceGrip(offTrack ? (gravelHere ? 0.42 : 0.55) : 1);
+
+    // Walls. The car is pushed out of the barrier first, then told how hard it
+    // hit; without the push the projection would keep landing outside the track
+    // and every frame would be another impact.
+    projection = this.resolveWalls(projection, telemetry, dt, events);
+    this.checkSigns(telemetry, events);
+    this.prevX = telemetry.x;
+    this.prevZ = telemetry.z;
+    this.posedPrev = true;
+
+    this.damage.update(dt, telemetry.speedMs);
+    const notice = this.damage.takeDetachedNotice();
+    if (notice) events.push({ type: 'detached', intensity: 1, part: notice });
+    if (this.damage.isWriteOff && !this.writeOffAnnounced) {
+      this.writeOffAnnounced = true;
+      events.push({ type: 'write-off', intensity: 1 });
+    }
 
     this.updateTiming(projection, offTrack);
 
     return {
       telemetry,
       timing: this.timing,
+      damage: this.damage.snapshot(),
+      events,
       feedback: this.vehicle.steeringTorque(),
       elevationM: this.elevation,
       trackHeading: projection.trackHeading,
     };
+  }
+
+  private writeOffAnnounced = false;
+  private readonly hitSigns = new Set<number>();
+  private prevX = 0;
+  private prevZ = 0;
+  private posedPrev = false;
+
+  /**
+   * Clip a braking board or a marker post. These are the small contacts a driver
+   * shrugs off — but the paint comes off, which is the point.
+   */
+  private checkSigns(telemetry: VehicleTelemetry, events: DriveEvent[]): void {
+    const fromX = this.posedPrev ? this.prevX : telemetry.x;
+    const fromZ = this.posedPrev ? this.prevZ : telemetry.z;
+    const speed = Math.hypot(this.vehicle.vx, this.vehicle.vy);
+    for (const post of this.signs) {
+      if (this.hitSigns.has(post.index)) continue;
+      // Point-to-segment distance: at 250 km/h the car moves further than the
+      // width of a marker post between frames, so a point test would miss it.
+      const segX = telemetry.x - fromX;
+      const segZ = telemetry.z - fromZ;
+      const lengthSquared = segX * segX + segZ * segZ;
+      const t = lengthSquared > 1e-9 ? Math.max(0, Math.min(1, ((post.x - fromX) * segX + (post.z - fromZ) * segZ) / lengthSquared)) : 0;
+      const dx = post.x - (fromX + segX * t);
+      const dz = post.z - (fromZ + segZ * t);
+      if (dx * dx + dz * dz > post.radiusM * post.radiusM) continue;
+
+      this.hitSigns.add(post.index);
+      // A board or a marker is knocked away, so the car gives up only part of
+      // what momentum conservation would suggest.
+      const energy = 0.5 * post.massKg * speed * speed * 0.35;
+      const fx = Math.cos(telemetry.yaw);
+      const fz = Math.sin(telemetry.yaw);
+      const lx = -Math.sin(telemetry.yaw);
+      const lz = Math.cos(telemetry.yaw);
+      const toPostX = post.x - telemetry.x;
+      const toPostZ = post.z - telemetry.z;
+      const along = toPostX * fx + toPostZ * fz;
+      const left = toPostX * lx + toPostZ * lz;
+      const point: ImpactPoint =
+        along > 1 ? (left > 0 ? 'front-left' : 'front-right') : along < -1 ? (left > 0 ? 'rear-left' : 'rear-right') : left > 0 ? 'left' : 'right';
+      const result = this.damage.impact({ energyJ: energy, closingSpeedMs: Math.min(speed, 12), point, alongSpeedMs: speed, severity: 0.6 });
+      events.push({ type: 'sign', intensity: Math.min(1, 0.25 + energy / 12000), sign: post.index });
+      if (!result.scuffOnly) events.push({ type: 'impact', intensity: Math.min(0.5, result.severity) });
+    }
+  }
+
+  private gravelAt(s: number, side: -1 | 1): boolean {
+    const barrier = barrierAt(this.geometry, s, side);
+    return barrier?.kind === 'tyre-wall';
+  }
+
+  /**
+   * Contact with whatever stands beside the track at this point. The offset is
+   * the same number the renderer drew the barrier at — they come from
+   * `core/trackside.ts`, so the wall you can see is the wall you hit.
+   */
+  private resolveWalls(
+    projection: { s: number; lateralM: number; trackHeading: number },
+    telemetry: VehicleTelemetry,
+    dt: number,
+    events: DriveEvent[],
+  ): { s: number; lateralM: number; trackHeading: number } {
+    const side: -1 | 1 = projection.lateralM >= 0 ? 1 : -1;
+    const barrier = barrierAt(this.geometry, projection.s, side);
+    if (!barrier) return projection;
+
+    const limit = barrier.offsetM - CAR_HALF_WIDTH_M;
+    const penetration = Math.abs(projection.lateralM) - limit;
+    if (penetration <= 0) return projection;
+
+    const sample = sampleAt(this.geometry, projection.s);
+    const heading = sample.heading;
+    // Inward normal: the car's left is +n, so the wall on the left pushes right.
+    const nx = -Math.sin(heading) * -side;
+    const nz = Math.cos(heading) * -side;
+
+    // Put the car back inside the wall, then let the physics absorb the hit.
+    // Lateral +left is the direction of the track normal, so the clamped point
+    // is centre + normal · (side · limit).
+    const clampLateral = side * limit;
+    this.vehicle.x = sample.x + -Math.sin(heading) * clampLateral;
+    this.vehicle.z = sample.z + Math.cos(heading) * clampLateral;
+
+    const hit = this.vehicle.applyWallImpact(nx, nz, barrier.kind === 'armco' ? 0.14 : 0.22, 0.32);
+
+    // Which part of the car took it: a nose-first arrival is a front impact, a
+    // sideways scrape is a side impact.
+    const forwardX = Math.cos(telemetry.yaw);
+    const forwardZ = Math.sin(telemetry.yaw);
+    // Outward = from the middle of the track towards the wall.
+    const outX = -nx;
+    const outZ = -nz;
+    const alignment = forwardX * outX + forwardZ * outZ;
+    const leftX = -Math.sin(telemetry.yaw);
+    const leftZ = Math.cos(telemetry.yaw);
+    const wallOnLeft = leftX * outX + leftZ * outZ > 0;
+    const point: ImpactPoint =
+      alignment > 0.45
+        ? wallOnLeft ? 'front-left' : 'front-right'
+        : alignment < -0.45
+          ? wallOnLeft ? 'rear-left' : 'rear-right'
+          : wallOnLeft ? 'left' : 'right';
+
+    if (hit.closingSpeedMs > 0.2) {
+      const energy = 0.5 * this.vehicle.massKg * hit.closingSpeedMs * hit.closingSpeedMs;
+      const result = this.damage.impact({
+        energyJ: energy,
+        closingSpeedMs: hit.closingSpeedMs,
+        point,
+        alongSpeedMs: hit.alongSpeedMs,
+        severity: barrier.severity,
+      });
+      const intensity = Math.min(1, result.severity);
+      if (result.scuffOnly) {
+        events.push({ type: 'scuff', intensity });
+      } else {
+        events.push({ type: 'impact', intensity });
+      }
+      for (const part of result.detached) events.push({ type: 'detached', intensity: 1, part });
+    } else if (hit.alongSpeedMs > 1.5) {
+      // Grinding along the barrier at walking pace: paint, not metal.
+      this.damage.addScuff(Math.min(1, hit.alongSpeedMs / 30) * dt);
+      events.push({ type: 'scuff', intensity: Math.min(1, hit.alongSpeedMs / 30) * 0.5 });
+    }
+
+    return this.project(this.vehicle.telemetry({ steer: 0, throttle: 0, brake: 0 }));
   }
 
   /** Project the car onto the centreline, searching near the last known index. */

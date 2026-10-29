@@ -38,6 +38,9 @@ try {
   step('test · audio');
   run('node', ['tests/audio.test.cjs']);
 
+  step('test · sim');
+  run('node', ['tests/sim.test.cjs']);
+
   step('test · drive');
   run('node', ['tests/drive.test.cjs']);
 

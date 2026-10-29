@@ -1505,6 +1505,52 @@ body.is-driving { overflow: hidden; }
 }
 .drive-sound.is-off { color: var(--muted); border-color: var(--line); }
 
+/* --- aero ----------------------------------------------------------------- */
+
+.drive-aero { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.drive-aero-value { font-variant-numeric: tabular-nums; font-size: 11px; color: var(--cyan); }
+.drive-aero-value.is-low { color: var(--warn); }
+.drive-wake {
+  display: none;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid rgba(56, 214, 230, 0.45);
+  color: var(--cyan);
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+/* --- damage --------------------------------------------------------------- */
+
+.drive-damage { min-width: 200px; display: grid; gap: 5px; align-content: start; }
+.drive-damage.is-damaged { border-color: rgba(255, 96, 64, 0.4); }
+.drive-damage-row { display: grid; grid-template-columns: 64px 1fr 34px; align-items: center; gap: 8px; }
+.drive-damage-label { font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
+.drive-damage-track { height: 5px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
+.drive-damage-fill { height: 100%; width: 0; background: var(--ok); transition: width 0.15s linear; }
+.drive-damage-fill.is-warn { background: var(--warn); }
+.drive-damage-fill.is-bad { background: var(--danger, #ff5a3c); }
+.drive-damage-value { font-variant-numeric: tabular-nums; font-size: 10px; color: var(--muted); text-align: right; }
+.drive-damage-scuffs { font-variant-numeric: tabular-nums; font-size: 11px; color: var(--text); }
+
+.drive-damage-toast {
+  position: absolute;
+  left: 50%;
+  top: 18%;
+  transform: translateX(-50%);
+  padding: 10px 18px;
+  border: 1px solid rgba(255, 90, 60, 0.6);
+  background: rgba(30, 8, 6, 0.82);
+  color: #ffd7cd;
+  font-size: 12px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  pointer-events: none;
+  z-index: 5;
+}
+.drive-damage-toast[data-tone='warn'] { border-color: rgba(255, 197, 61, 0.6); background: rgba(32, 26, 6, 0.82); color: #ffe9b8; }
+
 /* --- tyres ---------------------------------------------------------------- */
 
 .drive-tyres { min-width: 232px; }

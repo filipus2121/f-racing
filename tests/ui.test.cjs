@@ -160,6 +160,16 @@ check(text().includes('Гараж') && !!$('.showroom, .empty-state'), 'hotkey 3
   const dotY = Number($('.drive-map-car').getAttribute('cy'));
   check(dotX >= 0 && dotX <= 100 && dotY >= 0 && dotY <= 100, `the car dot sits on the map (${dotX.toFixed(0)}, ${dotY.toFixed(0)})`);
 
+  // Damage and aero are part of the HUD from day one: the player has to be able
+  // to see that the car is bent, not just feel it.
+  check(!!$('.drive-damage'), 'the HUD carries a damage panel');
+  check($$('.drive-damage-row').length >= 5, `damage is shown per system (${$$('.drive-damage-row').length} rows)`);
+  check(
+    $$('.drive-damage-value').every((el) => el.textContent === '0%'),
+    'a clean car shows no damage',
+  );
+  check(!!$('.drive-aero-value') && /\d+ kg/.test($('.drive-aero-value').textContent), `downforce is reported (${($('.drive-aero-value') || {}).textContent})`);
+
   const wheelTemp = $$('.drive-tyre-temp')[0];
   check(!!wheelTemp && /\d+°/.test(wheelTemp.textContent), 'tyre temperatures are reported');
 
