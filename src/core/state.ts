@@ -18,7 +18,9 @@ import { rulesetForPreset, defaultWeekendSessions } from '../data/rulesets';
  */
 
 const STORAGE_KEY = 'fracing.appstate.v1';
-const SCHEMA_VERSION = 1;
+// 2: the driving screen now honours the assist toggles, so a stored value from
+// an older build was never actually applied and cannot be trusted as a choice.
+const SCHEMA_VERSION = 2;
 
 export const DEFAULT_PROFILE: Profile = {
   driverName: 'Alex Volkov',
@@ -169,6 +171,7 @@ function loadState(): AppState {
     if (!raw) return defaults;
     const parsed: unknown = JSON.parse(raw);
     if (!isRecord(parsed)) return defaults;
+    if (parsed.version !== SCHEMA_VERSION) return defaults;
     const merged = mergeDefaults(defaults, parsed);
     // Session plans are user-editable lists; keep stored ones if they look sane.
     return merged;

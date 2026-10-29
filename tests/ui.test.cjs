@@ -58,6 +58,12 @@ for (const label of ['Уик-энд', 'Гараж', 'Дирекция гонки
   check(!!heading && heading.textContent.length > 2, `section "${label}" renders a heading: ${heading ? heading.textContent : '—'}`);
 }
 
+// Settings: the assist toggles have to reflect real defaults, because the
+// driving screen now feeds them straight into the physics.
+clickText('.rail-item', 'Настройки');
+check(text().includes('Трекшн-контроль'), 'settings shows the traction control toggle');
+check(text().includes('Антиблокировка') || text().includes('ABS'), 'settings shows the ABS toggle');
+
 // Garage: tabs must switch, showroom must degrade to a fallback
 clickText('.rail-item', 'Гараж');
 check(text().includes('Кривая момента'), 'garage shows the torque curve section');
