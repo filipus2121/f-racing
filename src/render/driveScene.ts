@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { CarSpec, TrackGeometry } from '../core/types';
+import { ChaseCamera } from './chaseCamera';
 import {
   buildKerbGeometry,
   buildTrackRibbon,
@@ -60,8 +61,8 @@ export class DriveScene {
   private wheels: THREE.Object3D[] = [];
   private wheelPivots: THREE.Object3D[] = [];
   private brakeLights: THREE.Mesh[] = [];
-  private chaseYaw = 0;
-  private chasePosition = new THREE.Vector3();
+  private chase = new ChaseCamera();
+  private chaseTarget = new THREE.Vector3();
 
   private disposed = false;
 
@@ -362,7 +363,6 @@ export class DriveScene {
       this.brakeLights.push(light);
     }
 
-    this.chasePosition.set(0, 3, -7);
   }
 
   resize(): void {
@@ -412,30 +412,21 @@ export class DriveScene {
     }
 
     // Chase camera: follows the car's heading with lag, so a slide still reads
-    // as a slide instead of the camera snapping to the nose.
-    const targetYaw = state.yaw;
-    let delta = targetYaw - this.chaseYaw;
-    while (delta > Math.PI) delta -= Math.PI * 2;
-    while (delta < -Math.PI) delta += Math.PI * 2;
-    this.chaseYaw += delta * Math.min(1, dt * 4.5);
-
+    // as a slide instead of the camera snapping to the nose. See ChaseCamera
+    // for why it starts on the car rather than at the origin.
     const speed = Math.abs(state.speedMs);
-    const distance = 7.2 + speed * 0.05;
-    const height = 3.1 + speed * 0.012;
-    const desired = new THREE.Vector3(
-      state.x - Math.cos(this.chaseYaw) * distance,
-      state.elevationM + height,
-      toRenderZ(state.z) + Math.sin(this.chaseYaw) * distance,
-    );
-    this.chasePosition.lerp(desired, Math.min(1, dt * 9));
-    this.camera.position.copy(this.chasePosition);
+    const car = {
+      x: state.x,
+      z: toRenderZ(state.z),
+      yaw: state.yaw,
+      elevationM: state.elevationM,
+      speedMs: state.speedMs,
+    };
+    const pose = this.chase.update(car, dt);
+    this.camera.position.copy(pose.position);
+    this.chase.lookAt(car, this.chaseTarget);
+    this.camera.lookAt(this.chaseTarget);
 
-    const lookAhead = 12 + speed * 0.16;
-    this.camera.lookAt(
-      state.x + Math.cos(this.chaseYaw) * lookAhead,
-      state.elevationM + 1.1,
-      toRenderZ(state.z) - Math.sin(this.chaseYaw) * lookAhead,
-    );
     const targetFov = 62 + Math.min(14, speed * 0.26);
     this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 2);
     this.camera.updateProjectionMatrix();
