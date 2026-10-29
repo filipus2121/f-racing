@@ -236,7 +236,9 @@ export function buildChequerGeometry(
         positions.push(...point(along, across));
         colors.push(colour.r, colour.g, colour.b);
       }
-      indices.push(base, base + 1, base + 2, base + 2, base + 1, base + 3);
+      // Counter-clockwise seen from above, so the strip faces the sky (and the
+      // chase camera) instead of being culled as a back face.
+      indices.push(base, base + 2, base + 1, base + 2, base + 3, base + 1);
     }
   }
 

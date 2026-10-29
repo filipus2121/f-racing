@@ -230,7 +230,8 @@ export class DriveScene {
           sample.elevationM + 1.1,
           toRenderZ(sample.z + nz * offset),
         );
-        board.rotation.y = sample.heading + Math.PI / 2;
+        // Face back down the track, towards the car that is about to brake.
+        board.rotation.y = sample.heading - Math.PI / 2;
         board.castShadow = true;
         this.scene.add(board);
       }
