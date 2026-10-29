@@ -84,6 +84,11 @@ export interface GearboxSpec {
   type: 'sequential' | 'h-pattern' | 'dct' | 'single';
   /** Seconds for a full-throttle upshift at race pace. */
   shiftTimeS: number;
+  /** Gear ratios, 1st → top, excluding the final drive. */
+  ratios: number[];
+  finalDrive: number;
+  /** Drivetrain efficiency, 0..1. */
+  efficiency: number;
 }
 
 export interface BrakeSpec {
@@ -91,6 +96,8 @@ export interface BrakeSpec {
   discRearMm: number;
   /** Static bias, % of pedal pressure to the front axle. */
   biasFrontPct: number;
+  /** Total braking torque available at full pedal, Nm (all four wheels). */
+  maxTorqueNm: number;
 }
 
 export interface CarSpec {
