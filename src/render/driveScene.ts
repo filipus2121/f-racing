@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { CarSpec, TrackGeometry } from '../core/types';
-import { buildTrackRibbon } from '../game/driveSession';
+import { buildTrackRibbon, toRenderZ } from './trackMesh';
 
 /**
  * The driving view.
@@ -158,14 +158,14 @@ export class DriveScene {
         const outer = width / 2 + 0.55;
         const y = a.elevationM + 0.06;
         positions.push(
-          a.x + nx * inner * side, y, a.z + nz * inner * side,
-          a.x + nx * outer * side, y, a.z + nz * outer * side,
+          a.x + nx * inner * side, y, toRenderZ(a.z + nz * inner * side),
+          a.x + nx * outer * side, y, toRenderZ(a.z + nz * outer * side),
         );
         if (i + 2 < samples.length) {
           const nextIndex = vertex + 2;
           positions.push(
-            b.x + nx * inner * side, b.elevationM + 0.06, b.z + nz * inner * side,
-            b.x + nx * outer * side, b.elevationM + 0.06, b.z + nz * outer * side,
+            b.x + nx * inner * side, b.elevationM + 0.06, toRenderZ(b.z + nz * inner * side),
+            b.x + nx * outer * side, b.elevationM + 0.06, toRenderZ(b.z + nz * outer * side),
           );
           indices.push(vertex, nextIndex, vertex + 1, vertex + 1, nextIndex, nextIndex + 1);
           vertex += 2;
@@ -183,12 +183,13 @@ export class DriveScene {
     // Start / finish line.
     const start = geometry.start;
     const line = new THREE.Mesh(
-      new THREE.PlaneGeometry(width, 1.6),
+      new THREE.BoxGeometry(1.6, 0.02, width),
       new THREE.MeshStandardMaterial({ color: 0xf2f5f8, roughness: 0.6 }),
     );
-    line.rotation.x = -Math.PI / 2;
-    line.rotation.z = -start.heading;
-    line.position.set(start.x, start.elevationM + 0.08, start.z);
+    // A box is easier to reason about than a rotated plane: it is 1.6 m along
+    // the track and the width of the track across, turned to the track heading.
+    line.rotation.y = start.heading;
+    line.position.set(start.x, start.elevationM + 0.08, toRenderZ(start.z));
     this.scene.add(line);
 
     // Distance markers every 250 m, useful for judging braking points.
@@ -198,7 +199,11 @@ export class DriveScene {
       const marker = new THREE.Mesh(new THREE.BoxGeometry(0.35, 1.4, 0.35), markerMaterial);
       const nx = -Math.sin(sample.heading);
       const nz = Math.cos(sample.heading);
-      marker.position.set(sample.x + nx * (width / 2 + 3), sample.elevationM + 0.7, sample.z + nz * (width / 2 + 3));
+      marker.position.set(
+        sample.x + nx * (width / 2 + 3),
+        sample.elevationM + 0.7,
+        toRenderZ(sample.z + nz * (width / 2 + 3)),
+      );
       marker.castShadow = true;
       this.scene.add(marker);
       void kerbMaterial2;
@@ -320,8 +325,8 @@ export class DriveScene {
   }, dt: number): void {
     if (this.disposed) return;
 
-    this.carGroup.position.set(state.x, state.elevationM, state.z);
-    this.carGroup.rotation.y = -state.yaw;
+    this.carGroup.position.set(state.x, state.elevationM, toRenderZ(state.z));
+    this.carGroup.rotation.y = state.yaw;
     // Pitch the body with longitudinal load for a little life (visual only).
     const pitch = Math.max(-0.06, Math.min(0.06, (state.brake - state.throttle) * 0.035));
     this.carGroup.rotation.z = 0;
@@ -353,7 +358,7 @@ export class DriveScene {
     const desired = new THREE.Vector3(
       state.x - Math.cos(this.chaseYaw) * distance,
       state.elevationM + height,
-      state.z - Math.sin(this.chaseYaw) * distance,
+      toRenderZ(state.z) + Math.sin(this.chaseYaw) * distance,
     );
     this.chasePosition.lerp(desired, Math.min(1, dt * 9));
     this.camera.position.copy(this.chasePosition);
@@ -362,15 +367,15 @@ export class DriveScene {
     this.camera.lookAt(
       state.x + Math.cos(this.chaseYaw) * lookAhead,
       state.elevationM + 1.1,
-      state.z + Math.sin(this.chaseYaw) * lookAhead,
+      toRenderZ(state.z) - Math.sin(this.chaseYaw) * lookAhead,
     );
     const targetFov = 60 + Math.min(16, speed * 0.32);
     this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 2);
     this.camera.updateProjectionMatrix();
 
     // Keep the shadow frustum around the car — a full-track shadow map is waste.
-    this.sun.position.set(state.x - 160, 220, state.z + 120);
-    this.sun.target.position.set(state.x, state.elevationM, state.z);
+    this.sun.position.set(state.x - 160, 220, toRenderZ(state.z) + 120);
+    this.sun.target.position.set(state.x, state.elevationM, toRenderZ(state.z));
     this.sun.target.updateMatrixWorld();
 
     this.renderer.render(this.scene, this.camera);

@@ -3,7 +3,10 @@
     "target": "ES2022",
     "module": "CommonJS",
     "moduleResolution": "bundler",
-    "lib": ["ES2022", "DOM"],
+    "lib": [
+      "ES2022",
+      "DOM"
+    ],
     "strict": true,
     "skipLibCheck": true,
     "resolveJsonModule": true,
@@ -23,6 +26,7 @@
     "../src/data/cars.ts",
     "../src/data/tracks.ts",
     "../src/data/weather.ts",
-    "../src/data/rulesets.ts"
+    "../src/data/rulesets.ts",
+    "../src/game/driveSession.ts"
   ]
 }
