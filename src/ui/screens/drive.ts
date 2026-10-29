@@ -188,6 +188,7 @@ export function openDriveMode(options: DriveModeOptions): void {
   let disposed = false;
   let frames = 0;
   let fpsClock = 0;
+  let lastSpeedMs = 0;
 
   const togglePause = () => {
     paused = !paused;
@@ -231,7 +232,7 @@ export function openDriveMode(options: DriveModeOptions): void {
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
 
-    let driveInput: DriveInput = input.poll(dt);
+    let driveInput: DriveInput = input.poll(dt, lastSpeedMs);
     if (paused) {
       driveInput = { ...driveInput, throttle: 0, brake: 1, steer: driveInput.steer };
     }
@@ -246,6 +247,7 @@ export function openDriveMode(options: DriveModeOptions): void {
       shiftDown: driveInput.shiftDown,
     });
 
+    lastSpeedMs = state.telemetry.speedMs;
     input.setForceFeedback(state.feedback);
     input.flush(dt);
 

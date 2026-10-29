@@ -84,6 +84,26 @@ const SPECS: TrackSpec[] = [
     tagsEn: ['Long straights', 'Desert', 'High speed'],
   },
   {
+    id: 'monza',
+    name: 'Autodromo di Monza',
+    city: 'Monza',
+    countryRu: 'Италия',
+    countryEn: 'Italy',
+    countryCode: 'IT',
+    widthM: 13,
+    direction: 'cw',
+    controlPoints: [],
+    elevationM: 14,
+    sectorSplits: [0.33, 0.66, 1],
+    // Long straights, only nine corners: the lap lives on straight-line speed,
+    // and without the Rettifilo chicane the run from Parabolica to Curva Grande
+    // is over 1.4 km.
+    referenceLapS: 103.5,
+    accent: '#e01b2b',
+    tagsRu: ['Без Реттифило', 'Длинные прямые', 'Высокая скорость'],
+    tagsEn: ['No Rettifilo', 'Long straights', 'High speed'],
+  },
+  {
     id: 'kestrel-bay',
     name: 'Kestrel Bay',
     city: 'Victoria',

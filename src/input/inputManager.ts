@@ -39,7 +39,7 @@ export interface InputSettings {
   ffbGain: number;
   /** Pad deadzone as a fraction of full travel. */
   deadzone: number;
-  /** Keyboard steering rate, units per second. */
+  /** Keyboard steering rate at a standstill, units per second. */
   keyboardRate: number;
 }
 
@@ -48,7 +48,7 @@ export const defaultInputSettings: InputSettings = {
   invertSteer: false,
   ffbGain: 0.7,
   deadzone: 0.06,
-  keyboardRate: 3.2,
+  keyboardRate: 1.9,
 };
 
 const KEY_THROTTLE = ['KeyW', 'ArrowUp'];
@@ -190,7 +190,7 @@ export class InputManager {
    * frame; the physics runs at a fixed 1 kHz underneath, so a discrete shift
    * press is latched here and consumed exactly once.
    */
-  poll(dt: number): DriveInput {
+  poll(dt: number, speedMs = 0): DriveInput {
     const pads = (navigator.getGamepads?.() ?? []).filter(
       (pad): pad is Gamepad => Boolean(pad && pad.connected),
     );
@@ -255,7 +255,12 @@ export class InputManager {
     }
 
     if (source === 'keyboard' || source === 'none') {
-      const rate = this.settings.keyboardRate;
+      // A key is either on or off, so the only way to make steering feel like
+      // steering is to limit how fast the virtual hand can turn the wheel — and
+      // to turn it more slowly the faster the car is going. Without this, one
+      // second of held key is full lock at 150 km/h and the car simply spins.
+      const speedFactor = 1 / (1 + Math.abs(speedMs) / 28);
+      const rate = this.settings.keyboardRate * speedFactor;
       const targetSteer = keyboardSteer;
       // Turning in is a touch slower than letting go: that is what a keyboard
       // needs to stop feeling like an on/off switch.

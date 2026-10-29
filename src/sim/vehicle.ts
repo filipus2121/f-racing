@@ -355,6 +355,7 @@ export class Vehicle {
     // Steering lock is reduced with speed, as a real rack feels.
     const speedFactor = clamp(1 - speed / 95, 0.32, 1);
     const steerAngle = clamp(input.steer, -1, 1) * maxSteer * speedFactor;
+    const steerAngleUsed = steerAngle;
     // Ackermann: the inner wheel turns more than the outer one.
     const ackermann = (this.trackWidthM / 2) / this.wheelbaseM;
     const inner = steerAngle > 0 ? steerAngle * (1 + ackermann * Math.abs(steerAngle)) : steerAngle;
@@ -367,6 +368,7 @@ export class Vehicle {
     // -------------------------------------------------------------- gearbox --
     this.shiftTimer = Math.max(0, this.shiftTimer - dt);
     this.shiftCut = Math.max(0, this.shiftCut - dt);
+    this.upshiftLock = Math.max(0, this.upshiftLock - dt);
     const gearbox = car.gearbox;
     const ratios = gearbox.ratios;
 
@@ -389,17 +391,33 @@ export class Vehicle {
         if (this.isDriven(i)) drivenSlip = Math.max(drivenSlip, this.wheelSlipRatio[i]!);
       }
       const spinning = drivenSlip > 0.3;
-      const wantUpshift = this.rpm > upRpm || (spinning && roadRpm > car.engine.redlineRpm * 0.35);
+      // Time spent against the limiter. A real driver (and a real auto) shifts
+      // up rather than sit there with the wheels spinning and no torque going
+      // anywhere useful; without this the car can get stuck in first forever.
+      this.limiterTimer = this.rpm >= car.engine.redlineRpm * 0.995 ? this.limiterTimer + dt : 0;
+      const stuckOnLimiter = this.limiterTimer > 0.5;
+      const wantUpshift =
+        this.rpm > upRpm ||
+        (spinning && roadRpm > car.engine.redlineRpm * 0.35) ||
+        (stuckOnLimiter && spinning && roadRpm > car.engine.redlineRpm * 0.2);
       if (!shiftBlocked) {
         const nextRatio = ratios[this.gear] ?? ratios[this.gear - 1] ?? 1;
         const currentRatio = ratios[this.gear - 1] ?? 1;
         const rpmAfterUpshift = roadRpm * (nextRatio / currentRatio);
-        const bogged = rpmAfterUpshift < car.engine.redlineRpm * 0.5;
+        const bogged = rpmAfterUpshift < car.engine.redlineRpm * (stuckOnLimiter ? 0.22 : 0.5);
+        // A downshift straight after an upshift would hunt: the box grabs a
+        // taller gear, road speed is still low, so it drops back, the engine
+        // hits the limiter again, and it climbs once more — forever. Hold the
+        // gear briefly and never downshift while the engine is still revving,
+        // which is exactly what happens when the wheels are spinning.
+        const holdingGear = this.upshiftLock > 0 && roadRpm > car.engine.redlineRpm * 0.3;
+        const canDownshift = roadRpm < downRpm && this.rpm < downRpm * 1.25 && !holdingGear;
         if (wantUpshift && this.gear < ratios.length && !bogged) {
           this.gear += 1;
           this.shiftTimer = Math.max(gearbox.shiftTimeS, 0.28);
           this.shiftCut = gearbox.shiftTimeS * 0.6;
-        } else if (roadRpm < downRpm && this.gear > 1) {
+          this.upshiftLock = 1.1;
+        } else if (canDownshift && this.gear > 1) {
           const lower = this.gear - 1;
           const current = ratios[this.gear - 1] ?? 1;
           const next = ratios[lower - 1] ?? 1;
@@ -568,7 +586,9 @@ export class Vehicle {
 
         const radius = this.wheelRadius(i);
         const omega = this.wheelOmega[i]!;
-        const contactSpeed = Math.max(Math.abs(wheelLongV), 1.2);
+        // Normalising by a floor keeps a sideways-sliding car from reporting a
+        // 300 % slip ratio just because its forward speed is momentarily small.
+        const contactSpeed = Math.max(Math.abs(wheelLongV), 3);
         const rawSlipRatio = (omega * radius - wheelLongV) / contactSpeed;
         // Tyre relaxation: slip builds over ~0.02 s rather than instantly.
         this.wheelSlipRatio[i] = lerp(this.wheelSlipRatio[i]!, rawSlipRatio, clamp(subDt / 0.02, 0, 1));
@@ -671,11 +691,17 @@ export class Vehicle {
       sumFy -= (this.aeroDragN * bodyVy) / speed;
     }
 
-    // Stability control: a small counter-yaw torque when the car slides.
-    if (aids.stabilityControl && speed > 4) {
+    // Stability control. A road car (and a GT3 with its aids switched on) does
+    // not add a mystery side force: it brakes individual wheels to twist the
+    // car back towards the yaw rate the steering asks for. Modelled directly as
+    // a corrective yaw moment, capped by what the brakes can actually produce.
+    if (aids.stabilityControl && speed > 5) {
+      const neutralYaw = (speed * steerAngleUsed) / (this.wheelbaseM * (1 + 0.0016 * speed * speed));
+      const yawError = clamp(neutralYaw - this.yawRate, -1.6, 1.6);
       const bodySlip = Math.atan2(bodyVy, Math.abs(bodyVx) + 0.5);
-      const correction = clamp(-bodySlip * 1.4 - this.yawRate * 0.25, -0.35, 0.35);
-      sumFy += correction * this.massKg * 3;
+      const slipGain = clamp(-bodySlip * 2.4, -1.2, 1.2);
+      const authority = 4200; // N·m the brakes can generate differentially
+      sumMz += clamp(yawError * authority * 0.55 + slipGain * authority, -authority, authority);
     }
 
     // What the driver feels is the force the tyres and aero actually make — an
@@ -725,6 +751,10 @@ export class Vehicle {
   private boost = 0;
   /** Traction-control torque multiplier, 1 = no intervention. */
   private tcScale = 1;
+  /** Seconds the engine has been sitting against the limiter. */
+  private limiterTimer = 0;
+  /** Blocks an immediate downshift after an upshift (gearbox hunting). */
+  private upshiftLock = 0;
 
   /** Change the grip under the tyres (grass, kerbs, standing water). */
   setSurfaceGrip(grip: number): void {

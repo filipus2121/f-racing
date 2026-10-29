@@ -270,11 +270,15 @@ export class Tyre {
     const normalisedSlip = Math.hypot(normLong, normLat);
 
     const mu = this.frictionCoefficient(loadN, surfaceGrip);
-    // Past the peak the force settles on a plateau instead of collapsing.
+    // Past the peak the force decays slowly rather than collapsing: a tyre at
+    // 50 % slip still makes ~90 % of its peak longitudinal force, and only at
+    // 150 %+ does it settle on ~75 %. Falling to 74 % immediately after the peak
+    // made a spinning wheel feel like a locked one and killed traction.
+    const plateauFor = (norm: number): number => 1 - 0.25 * clamp((Math.abs(norm) - 1) / 15, 0, 1);
     const shapeFor = (norm: number, kind: 'lat' | 'long'): number => {
       const shape = magicFormula(Math.min(Math.abs(norm), 6), 1, kind);
-      const plateau = Math.abs(norm) > 1 ? Math.max(shape, 0.74) : shape;
-      return Math.sign(norm) * plateau;
+      const decayed = Math.abs(norm) > 1 ? Math.max(shape, plateauFor(norm)) : shape;
+      return Math.sign(norm) * decayed;
     };
 
     const fx0 = mu * 0.98 * loadN * shapeFor(normLong, 'long');
@@ -293,6 +297,35 @@ export class Tyre {
       const scale = limit / magnitude;
       fx *= scale;
       fy *= scale;
+    }
+
+    /*
+     * Sliding friction has no memory of which way the wheel is pointing.
+     *
+     * The weighting above is right near the peak, but it fails badly past it:
+     * a locked wheel sliding sideways still produced force almost entirely
+     * along its own axis, so a spun car would slide across the circuit for
+     * seconds barely slowing down — brakes or not. Real rubber in gross sliding
+     * opposes the *slip velocity* vector, wherever that points.
+     *
+     * So past the peak the direction is blended towards the slip vector, which
+     * is what the similarity method does. At the limit of a big slide this is a
+     * pure "friction opposite the slide", and the car stops like it should.
+     */
+    const slipVectorX = kappa;
+    const slipVectorY = alphaTan;
+    const slipVectorLength = Math.hypot(slipVectorX, slipVectorY);
+    if (slipVectorLength > 1e-6) {
+      // Only gross sliding (well past the peak in both directions) is treated
+      // as pure friction. Near the peak the weighted model is the better one.
+      const overshoot = clamp((normalisedSlip - 2) / 3, 0, 1);
+      if (overshoot > 0) {
+        const plateau = plateauFor(normalisedSlip);
+        const slideFx = (limit * plateau * slipVectorX) / slipVectorLength;
+        const slideFy = (limit * plateau * slipVectorY) / slipVectorLength;
+        fx = fx * (1 - overshoot) + slideFx * overshoot;
+        fy = fy * (1 - overshoot) + slideFy * overshoot;
+      }
     }
 
     // Camber thrust: side force towards the lean, on top of the slip forces.
