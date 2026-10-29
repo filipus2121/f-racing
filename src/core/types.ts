@@ -166,6 +166,12 @@ export interface TrackSpec {
   accent: string;
   tagsRu: string[];
   tagsEn: string[];
+  /**
+   * Optional real names for the corners, in lap order. Real circuits are
+   * remembered by their corner names — "Parabolica" tells a driver far more
+   * than "T9" — and a named circuit should not lose that.
+   */
+  cornerNames?: string[];
 }
 
 export interface TrackSample {

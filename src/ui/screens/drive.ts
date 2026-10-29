@@ -66,10 +66,13 @@ export function openDriveMode(options: DriveModeOptions): void {
       airTempC: weather.airTempC,
       trackTempC: weather.trackTempC,
       autoShift: false,
+      // Whatever the player chose in Settings. Hard-coding these made the
+      // assist toggles a decoration, which is exactly the kind of lie a
+      // simulator cannot afford.
       aids: {
-        antiLockBrakes: true,
-        tractionControl: true,
-        stabilityControl: false,
+        antiLockBrakes: options.state.settings.assists.antiLockBrakes,
+        tractionControl: options.state.settings.assists.tractionControl,
+        stabilityControl: options.state.settings.assists.stabilityControl,
       },
     },
   });
@@ -94,6 +97,15 @@ export function openDriveMode(options: DriveModeOptions): void {
   const gDot = h('div', { class: 'drive-g-dot' });
   const gText = h('span', { class: 'micro', text: '0.0 g' });
   const sourceBadge = h('span', { class: 'drive-source', text: t('drive.source.none') });
+  // Which aids are actually on. The physics reads the player's Settings, so the
+  // HUD has to show the same three switches, or nobody can tell why the car
+  // does or does not light its rear tyres.
+  const aids = options.state.settings.assists;
+  const aidBadges = h('div', { class: 'drive-aids-badges' }, [
+    h('span', { class: `drive-aid${aids.tractionControl ? ' is-on' : ''}`, text: t('drive.tc') }),
+    h('span', { class: `drive-aid${aids.antiLockBrakes ? ' is-on' : ''}`, text: t('drive.abs') }),
+    h('span', { class: `drive-aid${aids.stabilityControl ? ' is-on' : ''}`, text: t('drive.sc') }),
+  ]);
   const fuelValue = h('span', { text: '—' });
   const fpsBadge = h('span', { class: 'micro drive-fps', text: '' });
 
@@ -185,7 +197,7 @@ export function openDriveMode(options: DriveModeOptions): void {
           h('div', { class: 'drive-sectors' }, sectorEls),
         ]),
       ]),
-      h('div', { class: 'drive-badges' }, [offTrackBadge, sourceBadge, fpsBadge]),
+      h('div', { class: 'drive-badges' }, [offTrackBadge, aidBadges, sourceBadge, fpsBadge]),
       h('div', { class: 'drive-hud-bottom' }, [
         h('div', { class: 'drive-panel drive-tyres' }, [
           h('div', { class: 'micro', text: t('drive.tyres') }),

@@ -52,7 +52,9 @@ export const DEFAULT_SETTINGS: Settings = {
     autoBlip: true,
     stabilityControl: false,
     antiLockBrakes: true,
-    tractionControl: false,
+    // Every GT3 in the world runs traction control; turning it off is a choice,
+    // not the default. ABS likewise. Stability control is not standard fit.
+    tractionControl: true,
   },
 };
 

@@ -102,6 +102,21 @@ const SPECS: TrackSpec[] = [
     accent: '#e01b2b',
     tagsRu: ['Без Реттифило', 'Длинные прямые', 'Высокая скорость'],
     tagsEn: ['No Rettifilo', 'Long straights', 'High speed'],
+    // Named after the real corners. With the Rettifilo chicane gone, Curva
+    // Grande is the first corner of the lap, so the numbering would lie anyway.
+    // Names are proper nouns, so they stay the same in both languages; whether
+    // the corner goes left or right is already shown by the HUD arrow.
+    cornerNames: [
+      'Curva Grande',
+      'Roggia 1',
+      'Roggia 2',
+      'Lesmo 1',
+      'Lesmo 2',
+      'Ascari 1',
+      'Ascari 2',
+      'Ascari 3',
+      'Parabolica',
+    ],
   },
   {
     id: 'kestrel-bay',

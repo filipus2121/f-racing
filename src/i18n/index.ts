@@ -81,7 +81,7 @@ const ru = {
   'drive.exit': 'Выйти в меню',
   'drive.noWebgl': 'WebGL недоступен: телеметрия работает, вид из машины — нет.',
   'drive.aids': 'Ассистенты',
-  'drive.tc': 'ТC',
+  'drive.tc': 'TC',
   'drive.abs': 'ABS',
   'drive.sc': 'SC',
   'drive.fuel': 'Топливо',

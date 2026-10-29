@@ -378,7 +378,10 @@ export function buildTrackGeometry(spec: TrackSpec): TrackGeometry {
   const startIndex = findStartIndex(samples, step);
   const rotated = rotateSamples(samples, startIndex, total, step);
 
-  const corners = detectCorners(rotated, step);
+  const corners = detectCorners(rotated, step).map((corner, index) => {
+    const name = spec.cornerNames?.[index];
+    return name ? { ...corner, label: name } : corner;
+  });
   const longestStraightM = longestStraightLen(corners, total);
 
   // Sector splits: use the spec's fractions, nudged onto the nearest straight

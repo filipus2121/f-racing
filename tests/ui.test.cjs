@@ -146,6 +146,8 @@ check(text().includes('Гараж') && !!$('.showroom, .empty-state'), 'hotkey 3
   check(!/undefined|NaN/.test($('.drive-hud').textContent || ''), 'HUD shows no undefined or NaN');
 
   check(!!$('.drive-guide') && !!$('.drive-guide-arrow'), 'the HUD says which corner is next');
+  const aidsOn = $$('.drive-aid.is-on').map((el) => el.textContent);
+  check(aidsOn.includes('TC') && aidsOn.includes('ABS') && !aidsOn.includes('SC'), `the HUD shows the aids the physics is using (${aidsOn.join('/')})`);
   check(!!$('.drive-map-svg') && !!$('.drive-map-car'), 'the HUD shows a live map of the lap');
   // The car dot has to actually be inside the map, not stuck in a corner.
   const dotX = Number($('.drive-map-car').getAttribute('cx'));
