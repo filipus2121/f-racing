@@ -27,6 +27,7 @@
     "../src/data/tracks.ts",
     "../src/data/weather.ts",
     "../src/data/rulesets.ts",
-    "../src/game/driveSession.ts"
+    "../src/game/driveSession.ts",
+    "../src/render/trackMesh.ts"
   ]
 }
