@@ -39,6 +39,8 @@ export interface UiContext {
   focusKey: (name: string) => string;
   openModal: (node: HTMLElement) => void;
   launch: (mode: 'quick-race' | 'weekend') => void;
+  /** Jump straight into the car with the current selection, no config modal. */
+  driveNow: () => void;
   /** Force a re-render after screen-local (non-persisted) state changes. */
   rerender: () => void;
 }
@@ -81,6 +83,54 @@ export function closeModal(): void {
   activeModal = null;
 }
 
+/**
+ * Put the player in the car.
+ *
+ * Every path into the driving view goes through here so a failure can never be
+ * silent: if the renderer or the session cannot start, the reason is shown on
+ * screen instead of the button appearing to do nothing.
+ */
+function startDrive(
+  state: AppState,
+  t: (key: I18nKey | string, params?: Record<string, string | number>) => string,
+  options: { carId?: string; trackId?: string; weatherId?: string; laps?: number } = {},
+): void {
+  closeModal();
+  try {
+    openDriveMode({
+      state,
+      t,
+      carId: options.carId ?? state.selection.carId,
+      trackId: options.trackId ?? state.selection.trackId,
+      weatherId: options.weatherId ?? state.quickRace.weatherId,
+      laps: options.laps ?? state.quickRace.laps,
+      onExit: () => requestRender?.(),
+    });
+  } catch (error) {
+    console.error('[f-racing] could not open the session', error);
+    const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+    openModal(
+      h('div', { class: 'modal' }, [
+        h('header', { class: 'modal-head' }, [
+          h('div', {}, [
+            h('h2', { class: 'modal-title', text: t('launch.failed') }),
+            h('p', { class: 'modal-sub', text: message }),
+          ]),
+        ]),
+        h('div', { class: 'modal-body' }, [
+          h('p', { class: 'field-hint', text: t('drive.noWebgl') }),
+        ]),
+        h('footer', { class: 'modal-foot' }, [
+          h('button', { class: 'ghost-button', attrs: { type: 'button' }, on: { click: closeModal } }, [
+            icon('check'),
+            h('span', { text: t('launch.close') }),
+          ]),
+        ]),
+      ]),
+    );
+  }
+}
+
 /** Launch flow: validate, build the immutable request, show what was produced. */
 function launchSession(state: AppState, mode: 'quick-race' | 'weekend'): void {
   const t = createTranslator(state.settings.language);
@@ -120,6 +170,14 @@ function launchSession(state: AppState, mode: 'quick-race' | 'weekend'): void {
             h('span', { text: blocking.map((b) => t(b.key, b.params)).join(' ') }),
           ])
         : null,
+      h('div', { class: 'drive-cta' }, [
+        h('button', {
+          class: 'drive-cta-button',
+          attrs: { type: 'button' },
+          on: { click: () => startDrive(state, t) },
+        }, [icon('flag', 'icon launch-icon'), h('span', { text: t('launch.driveNow') })]),
+        h('span', { class: 'field-hint', text: t('launch.driveHint') }),
+      ]),
       h('pre', { class: 'code-block', text: summary }),
       h('p', { class: 'field-hint', text: t('launch.readyHint'), style: { marginTop: '14px' } }),
     ]),
@@ -132,23 +190,17 @@ function launchSession(state: AppState, mode: 'quick-race' | 'weekend'): void {
         ]),
         h('button', {
           class: 'primary-button',
-          attrs: { type: 'button', disabled: blocking.length > 0 },
+          attrs: { type: 'button' },
           on: {
-            click: () => {
-              if (blocking.length) return;
-              closeModal();
-              openDriveMode({
-                state,
-                t,
+            click: () =>
+              startDrive(state, t, {
                 carId: request.car.id,
                 trackId: request.track.id,
                 weatherId: request.weather.id,
                 laps: request.mode === 'quick-race' ? state.quickRace.laps : 0,
-                onExit: () => requestRender?.(),
-              });
-            },
+              }),
           },
-        }, [icon('flag'), h('span', { text: t('common.launch') })]),
+        }, [icon('flag'), h('span', { text: t('launch.driveNow') })]),
       ]),
     ]),
   ]);
@@ -267,7 +319,7 @@ export function mountApp(root: HTMLElement): void {
     h('div', { class: 'brand-mark' }),
     h('div', { class: 'brand-text' }, [
       h('div', { class: 'brand-name', text: 'F-RACING' }),
-      h('div', { class: 'brand-sub', text: 'alpha 0.1' }),
+      h('div', { class: 'brand-sub', text: 'alpha 0.3' }),
     ]),
   ]);
 
@@ -300,6 +352,10 @@ export function mountApp(root: HTMLElement): void {
       focusKey: (name) => name,
       openModal,
       launch: (mode) => launchSession(store.get(), mode),
+      driveNow: () => {
+        const current = store.get();
+        startDrive(current, createTranslator(current.settings.language));
+      },
       rerender: () => render(store.get()),
     };
 
@@ -372,8 +428,11 @@ export function mountApp(root: HTMLElement): void {
     }
     if (event.key === 'Enter' && event.shiftKey) {
       event.preventDefault();
+      if (isDriveModeOpen()) return;
       const state = store.get();
-      launchSession(state, state.section === 'weekend' ? 'weekend' : 'quick-race');
+      // Straight into the car: the whole point of a launch shortcut is not to
+      // land on a config sheet that needs a second click.
+      startDrive(state, createTranslator(state.settings.language));
     }
   });
 }

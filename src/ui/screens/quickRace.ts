@@ -250,10 +250,15 @@ export function renderQuickRace(context: UiContext): HTMLElement {
 
   const launch = h('div', { class: 'launch-wrap' }, [
     h('button', {
-      class: 'launch-button',
+      class: 'launch-button is-drive',
+      attrs: { type: 'button', title: t('launch.driveFromMenuHint') },
+      on: { click: () => context.driveNow() },
+    }, [icon('flag', 'icon launch-icon'), h('span', { text: t('launch.driveFromMenu') })]),
+    h('button', {
+      class: 'launch-button is-secondary',
       attrs: { type: 'button' },
       on: { click: () => context.launch('quick-race') },
-    }, [icon('flag', 'icon launch-icon'), h('span', { text: t('screen.quickRace.launch') })]),
+    }, [icon('check', 'icon launch-icon'), h('span', { text: t('screen.quickRace.launch') })]),
     h('span', { class: 'launch-hint', text: 'SHIFT + ENTER' }),
   ]);
 
