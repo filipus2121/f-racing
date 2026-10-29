@@ -32,6 +32,9 @@ try {
   step('test · core');
   run('node', ['tests/core.test.cjs']);
 
+  step('test · render');
+  run('node', ['tests/render.test.cjs']);
+
   step('test · drive');
   run('node', ['tests/drive.test.cjs']);
 

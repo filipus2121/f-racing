@@ -4,6 +4,7 @@ import {
   buildKerbGeometry,
   buildTrackRibbon,
   buildChequerGeometry,
+  buildTerrainGeometry,
   makeBoardTexture,
   makeGrassTexture,
   sampleNormal,
@@ -110,18 +111,13 @@ export class DriveScene {
   private sun: THREE.DirectionalLight;
 
   private buildTerrain(): void {
-    const bounds = this.options.geometry.bounds;
-    const spanX = Math.max(bounds.maxX - bounds.minX, 400);
-    const spanZ = Math.max(bounds.maxZ - bounds.minZ, 400);
-    const size = Math.max(spanX, spanZ) * 2.6;
-    const centreX = (bounds.minX + bounds.maxX) / 2;
-    const centreZ = (bounds.minZ + bounds.maxZ) / 2;
-
-    // Mown grass, not a flat green sheet: the alternating bands are what give
-    // any sense of speed once the car is on a straight.
+    // The ground follows the circuit's elevation profile. A flat plane looks
+    // fine until you check where the road actually is: with ±6 m of elevation
+    // it swallows every downhill section whole.
     const grassTexture = makeGrassTexture();
-    const ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(size, size, 1, 1),
+    const terrainGeometry = buildTerrainGeometry(this.options.geometry);
+    const grass = new THREE.Mesh(
+      terrainGeometry,
       new THREE.MeshStandardMaterial({
         color: grassTexture ? 0xffffff : 0x51663c,
         map: grassTexture ?? null,
@@ -129,10 +125,36 @@ export class DriveScene {
         metalness: 0,
       }),
     );
-    ground.rotation.x = -Math.PI / 2;
-    ground.position.set(centreX, -0.08, centreZ);
-    ground.receiveShadow = true;
-    this.scene.add(ground);
+    grass.receiveShadow = true;
+    this.scene.add(grass);
+
+    // Beyond the heightfield, a huge flat plane at the height the terrain
+    // settles to. Without it the world simply ends 320 m away and you look at
+    // the sky below the horizon.
+    const farTexture = grassTexture?.clone() ?? null;
+    if (farTexture) {
+      farTexture.needsUpdate = true;
+      farTexture.repeat.set(200, 200);
+    }
+    const span = Math.max(1, (terrainGeometry.userData.spanM as number) ?? 1000);
+    const far = new THREE.Mesh(
+      new THREE.PlaneGeometry(span * 12, span * 12),
+      new THREE.MeshStandardMaterial({
+        color: farTexture ? 0xffffff : 0x51663c,
+        map: farTexture,
+        roughness: 1,
+        metalness: 0,
+      }),
+    );
+    far.rotation.x = -Math.PI / 2;
+    far.position.set(
+      (this.options.geometry.bounds.minX + this.options.geometry.bounds.maxX) / 2,
+      // A little below the heightfield's edge: at the same height the two
+      // surfaces z-fight into a white shimmer along the horizon.
+      ((terrainGeometry.userData.edgeElevationM as number) ?? 0) - 0.35,
+      toRenderZ((this.options.geometry.bounds.minZ + this.options.geometry.bounds.maxZ) / 2),
+    );
+    this.scene.add(far);
   }
 
   private buildTrack(): void {
