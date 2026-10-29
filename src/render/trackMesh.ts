@@ -334,21 +334,22 @@ export function makeBoardTexture(text: string, accent = '#e23b2e'): THREE.Textur
  * centreline elevations: smooth everywhere (no ridges where two parts of the
  * lap are close), and exactly the road height right next to the road.
  */
-export function buildTerrainGeometry(
-  geometry: TrackGeometry,
-  options: { spacingM?: number; reachM?: number; settleFromM?: number; settleOverM?: number } = {},
-): THREE.BufferGeometry {
-  const spacing = options.spacingM ?? 14;
-  const reach = options.reachM ?? 2600;
-  const settleFrom = options.settleFromM ?? 190;
-  const settleOver = options.settleOverM ?? 110;
+const settleFromM = 190;
+const settleOverM = 110;
 
-  const bounds = geometry.bounds;
-  const centreX = (bounds.minX + bounds.maxX) / 2;
-  const centreZ = (bounds.minZ + bounds.maxZ) / 2;
-  const halfX = (bounds.maxX - bounds.minX) / 2 + spacing * 12;
-  const halfZ = (bounds.maxZ - bounds.minZ) / 2 + spacing * 12;
+/** Pre-computed state for the terrain height field; shared by the mesh builder
+ *  and by anything that has to sit on the ground (barriers, grandstands, trees).
+ *  One definition means scenery can never float above or sink into the grass. */
+export interface TerrainField {
+  geometry: TrackGeometry;
+  control: TrackSample[];
+  controlIndex: number[];
+  stride: number;
+  halfWidth: number;
+  edgeElevation: number;
+}
 
+export function prepareTerrain(geometry: TrackGeometry): TerrainField {
   const control: TrackSample[] = [];
   const controlIndex: number[] = [];
   const stride = Math.max(1, Math.round(16 / Math.max(1e-6, geometry.samples[1]!.s - geometry.samples[0]!.s)));
@@ -356,11 +357,103 @@ export function buildTerrainGeometry(
     control.push(geometry.samples[i]!);
     controlIndex.push(i);
   }
-
-  const halfWidth = geometry.spec.widthM / 2;
   let elevationSum = 0;
   for (const sample of control) elevationSum += sample.elevationM;
-  const edgeElevation = elevationSum / Math.max(1, control.length) - 0.6;
+  return {
+    geometry,
+    control,
+    controlIndex,
+    stride,
+    halfWidth: geometry.spec.widthM / 2,
+    edgeElevation: elevationSum / Math.max(1, control.length) - 0.6,
+  };
+}
+
+/** Ground height at a world point — the same function the mesh is built from. */
+export function terrainHeightAt(field: TerrainField, x: number, z: number): number {
+  const { control, controlIndex, stride, halfWidth, edgeElevation, geometry } = field;
+  let nearest = Infinity;
+  let nearestControl = 0;
+  for (let i = 0; i < control.length; i++) {
+    const sample = control[i]!;
+    const dx = sample.x - x;
+    const dz = sample.z - z;
+    const distanceSquared = dx * dx + dz * dz;
+    if (distanceSquared < nearest) {
+      nearest = distanceSquared;
+      nearestControl = i;
+    }
+  }
+  const coarseDistance = Math.sqrt(nearest);
+
+  // Far from the circuit the ground is just the average height: no need to run
+  // the weighting over every sample out there.
+  let height = edgeElevation;
+  let distance = coarseDistance;
+  if (coarseDistance < 600) {
+    // Refine to the 2 m samples around the coarse winner. The coarse stride is
+    // 16 m, and on a steep climb that is several metres of height: enough for
+    // the ground to poke through the road.
+    let nearestElevation = control[nearestControl]!.elevationM;
+    const from = Math.max(0, controlIndex[nearestControl]! - stride);
+    const to = Math.min(geometry.samples.length - 1, controlIndex[nearestControl]! + stride);
+    for (let i = from; i <= to; i++) {
+      const sample = geometry.samples[i]!;
+      const dx = sample.x - x;
+      const dz = sample.z - z;
+      const distanceSquared = dx * dx + dz * dz;
+      if (distanceSquared < nearest) {
+        nearest = distanceSquared;
+        nearestElevation = sample.elevationM;
+      }
+    }
+    distance = Math.sqrt(nearest);
+
+    let weightSum = 0;
+    let weighted = 0;
+    for (const sample of control) {
+      const dx = sample.x - x;
+      const dz = sample.z - z;
+      const weight = 1 / (dx * dx + dz * dz + 400);
+      weightSum += weight;
+      weighted += weight * sample.elevationM;
+    }
+    const smooth = weighted / Math.max(1e-9, weightSum);
+
+    // Right beside the track the ground takes the road's height; further away it
+    // relaxes to the smooth field. Next to the road it is also sunk half a metre:
+    // a 14 m grid interpolates straight lines between its vertices and would
+    // otherwise poke through the asphalt on a crest.
+    const near = halfWidth + 10;
+    const blend = Math.min(1, Math.max(0, (distance - near) / 150));
+    const eased = blend * blend * (3 - 2 * blend);
+    const sink = 0.09 + 0.5 * (1 - eased);
+    height = nearestElevation * (1 - eased) + smooth * eased - sink;
+  }
+
+  // Settle to the flat far field. This is a slope of the same continuous mesh,
+  // not a second surface: a separate flat plane at one height is what used to
+  // cover half the lap wherever the circuit dipped below it.
+  const settle = Math.min(1, Math.max(0, (distance - settleFromM) / settleOverM));
+  const settleEased = settle * settle * (3 - 2 * settle);
+  return height * (1 - settleEased) + edgeElevation * settleEased;
+}
+
+export function buildTerrainGeometry(
+  geometry: TrackGeometry,
+  options: { spacingM?: number; reachM?: number } = {},
+): THREE.BufferGeometry {
+  const spacing = options.spacingM ?? 14;
+  const reach = options.reachM ?? 2600;
+
+  const field = prepareTerrain(geometry);
+  const { edgeElevation, halfWidth } = field;
+
+  const bounds = geometry.bounds;
+  const centreX = (bounds.minX + bounds.maxX) / 2;
+  const centreZ = (bounds.minZ + bounds.maxZ) / 2;
+  const halfX = (bounds.maxX - bounds.minX) / 2 + spacing * 12;
+  const halfZ = (bounds.maxZ - bounds.minZ) / 2 + spacing * 12;
 
   const xs = gridAxis(halfX, spacing, reach);
   const zs = gridAxis(halfZ, spacing, reach);
@@ -374,73 +467,7 @@ export function buildTerrainGeometry(
     const z = centreZ + zs[row]!;
     for (let column = 0; column < columns; column++) {
       const x = centreX + xs[column]!;
-
-      let nearest = Infinity;
-      let nearestControl = 0;
-      for (let i = 0; i < control.length; i++) {
-        const sample = control[i]!;
-        const dx = sample.x - x;
-        const dz = sample.z - z;
-        const distanceSquared = dx * dx + dz * dz;
-        if (distanceSquared < nearest) {
-          nearest = distanceSquared;
-          nearestControl = i;
-        }
-      }
-      const coarseDistance = Math.sqrt(nearest);
-
-      // Far from the circuit the ground is just the average height: no need to
-      // run the weighting over every sample out there.
-      let height = edgeElevation;
-      let distance = coarseDistance;
-      if (coarseDistance < 600) {
-        // Refine to the 2 m samples around the coarse winner. The coarse stride
-        // is 16 m, and on a steep climb that is several metres of height:
-        // enough for the ground to poke through the road.
-        let nearestElevation = control[nearestControl]!.elevationM;
-        const from = Math.max(0, controlIndex[nearestControl]! - stride);
-        const to = Math.min(geometry.samples.length - 1, controlIndex[nearestControl]! + stride);
-        for (let i = from; i <= to; i++) {
-          const sample = geometry.samples[i]!;
-          const dx = sample.x - x;
-          const dz = sample.z - z;
-          const distanceSquared = dx * dx + dz * dz;
-          if (distanceSquared < nearest) {
-            nearest = distanceSquared;
-            nearestElevation = sample.elevationM;
-          }
-        }
-        distance = Math.sqrt(nearest);
-
-        let weightSum = 0;
-        let weighted = 0;
-        for (const sample of control) {
-          const dx = sample.x - x;
-          const dz = sample.z - z;
-          const weight = 1 / (dx * dx + dz * dz + 400);
-          weightSum += weight;
-          weighted += weight * sample.elevationM;
-        }
-        const smooth = weighted / Math.max(1e-9, weightSum);
-
-        // Right beside the track the ground takes the road's height; further
-        // away it relaxes to the smooth field. Next to the road it is also sunk
-        // half a metre: a 14 m grid interpolates straight lines between its
-        // vertices and would otherwise poke through the asphalt on a crest.
-        const near = halfWidth + 10;
-        const blend = Math.min(1, Math.max(0, (distance - near) / 150));
-        const eased = blend * blend * (3 - 2 * blend);
-        const sink = 0.09 + 0.5 * (1 - eased);
-        height = nearestElevation * (1 - eased) + smooth * eased - sink;
-      }
-
-      // Settle to the flat far field. This is a slope of the same continuous
-      // mesh, not a second surface: a separate flat plane at one height is what
-      // used to cover half the lap wherever the circuit dipped below it.
-      const settle = Math.min(1, Math.max(0, (distance - settleFrom) / settleOver));
-      const settleEased = settle * settle * (3 - 2 * settle);
-      height = height * (1 - settleEased) + edgeElevation * settleEased;
-
+      const height = terrainHeightAt(field, x, z);
       const index = row * columns + column;
       positions[index * 3 + 0] = x;
       positions[index * 3 + 1] = height;
@@ -469,6 +496,7 @@ export function buildTerrainGeometry(
   buffer.setIndex(indices);
   buffer.computeVertexNormals();
   buffer.userData.edgeElevationM = edgeElevation;
+  buffer.userData.halfWidthM = halfWidth;
   return buffer;
 }
 

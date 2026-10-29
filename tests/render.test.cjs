@@ -96,7 +96,7 @@ for (const trackId of ['monza', 'volkovo']) {
    *
    * Round one: every ribbon was wound face down. Round two: the ground was a
    * heightfield plus a separate huge FLAT plane at its average height — and
-   * 38–49 % of every lap lies below that average (34 m below on Sable Ridge),
+   * 38–49 % of every lap lies below that average (up to 34 m on the old hilly circuits),
    * so from above the plane was an opaque green sheet over half the circuit,
    * and dropping the camera under it made the world reappear. That is exactly
    * what "видно только снизу" describes.
@@ -107,7 +107,7 @@ for (const trackId of ['monza', 'volkovo']) {
    * sees any surface passing over it — a flat plane included.
    */
   let elevationBudget = 0;
-  for (const trackId of ['monza', 'sable-ridge']) {
+  for (const trackId of ['monza', 'volkovo']) {
     const geometry = getTrackGeometry(trackId);
     const terrain = buildTerrainGeometry(geometry);
     elevationBudget += terrain.getAttribute('position').count;
@@ -230,6 +230,181 @@ for (const trackId of ['monza', 'volkovo']) {
   const gapSlow = Math.abs(slow.position.x);
   const gapFast = Math.abs(fast.position.x);
   check(gapFast > gapSlow, 'the camera pulls back with speed', `${gapSlow.toFixed(1)} m → ${gapFast.toFixed(1)} m behind`);
+}
+
+
+/* ------------------------------------------------------- trackside detail -- */
+{
+  /*
+   * The circuits must look like circuits, not like a road painted on a field.
+   * These checks are structural rather than aesthetic: they prove every piece of
+   * furniture exists, sits outside the racing surface, and stands on the ground
+   * the terrain actually has. A grandstand hovering two metres over the grass is
+   * exactly the class of bug this suite exists to catch.
+   */
+  const {
+    buildTrackDressing,
+    buildBarrierGeometry,
+  } = require('./.out/core/src/render/trackDressing.js');
+  const { prepareTerrain, terrainHeightAt, toRenderZ } = require('./.out/core/src/render/trackMesh.js');
+
+  /** Distance from a world point to the nearest centreline sample. */
+  const distanceToTrack = (geometry, x, z) => {
+    let best = Infinity;
+    for (const sample of geometry.samples) {
+      const dx = sample.x - x;
+      const dz = sample.z - z;
+      const d = dx * dx + dz * dz;
+      if (d < best) best = d;
+    }
+    return Math.sqrt(best);
+  };
+
+  /** Every instance of an instanced mesh, as world positions. */
+  const instances = (mesh) => {
+    const matrix = new THREE.Matrix4();
+    const position = new THREE.Vector3();
+    const out = [];
+    for (let i = 0; i < mesh.count; i++) {
+      mesh.getMatrixAt(i, matrix);
+      position.setFromMatrixPosition(matrix);
+      out.push(position.clone());
+    }
+    return out;
+  };
+
+  for (const trackId of ['monza', 'volkovo']) {
+    const geometry = getTrackGeometry(trackId);
+    const field = prepareTerrain(geometry);
+    const halfWidth = geometry.spec.widthM / 2;
+    const started = Date.now();
+    const { group, counts } = buildTrackDressing(geometry);
+    const buildMs = Date.now() - started;
+
+    const instanced = [];
+    group.traverse((object) => {
+      if (object.isInstancedMesh) instanced.push(object);
+    });
+    const rails = [];
+    group.traverse((object) => {
+      if (object.isMesh && object.name === 'armco-rail') rails.push(object);
+    });
+
+    check(
+      counts.gravelTraps >= 4,
+      `${trackId}: gravel traps on the outside of the fast corners`,
+      `${counts.gravelTraps} traps`,
+    );
+    check(
+      rails.length === 2 && counts.barrierMeters === Math.round(geometry.lengthM * 2),
+      `${trackId}: Armco runs the whole lap on both sides`,
+      `${(counts.barrierMeters / 1000).toFixed(2)} km`,
+    );
+    check(counts.marshalPosts >= 12, `${trackId}: marshal posts around the lap`, `${counts.marshalPosts} posts`);
+    check(counts.grandstands === 2, `${trackId}: grandstands at the start and at the fastest corner`, `${counts.grandstands}`);
+    check(counts.pitBuildings >= 5, `${trackId}: a pit lane with garages`, `${counts.pitBuildings} buildings`);
+    check(counts.pitWallPanels >= 20, `${trackId}: a pit wall separates the lane from the track`, `${counts.pitWallPanels} panels`);
+    check(counts.trees >= 150, `${trackId}: trees fill the horizon`, `${counts.trees} trees`);
+    check(counts.tyreStacks >= 100, `${trackId}: tyre walls back the gravel traps`, `${counts.tyreStacks} tyres`);
+    check(counts.gantryLights === 5, `${trackId}: start gantry with five lights`);
+    check(instanced.length <= 16, `${trackId}: the dressing fits in a handful of draw calls`, `${instanced.length} instanced meshes`);
+    check(buildMs < 2500, `${trackId}: dressing builds quickly`, `${buildMs} ms`);
+
+    // Nothing may stand on the racing surface. Ten metres out is the run-off;
+    // every piece of furniture is beyond it.
+    const offRoad = (position, minimum) => distanceToTrack(geometry, position.x, -position.z) > minimum;
+    let onRoad = 0;
+    for (const mesh of instanced) {
+      for (const position of instances(mesh)) {
+        if (mesh.name === 'start-lights' || mesh.name === 'gantry') continue;
+        if (!offRoad(position, halfWidth + 2)) onRoad += 1;
+      }
+    }
+    check(onRoad === 0, `${trackId}: no furniture stands on the asphalt`, `${onRoad} offending instances`);
+
+    // Gravel traps must be off the racing line too, and must face up like the
+    // road does (a face-down trap is invisible and looks like grass).
+    let gravelOnRoad = 0;
+    let gravelDown = 0;
+    let gravelVertices = 0;
+    group.traverse((object) => {
+      if (!(object.isMesh) || object.name !== 'gravel-trap') return;
+      const attribute = object.geometry.getAttribute('position');
+      const index = object.geometry.getIndex();
+      for (let i = 0; i < attribute.count; i++) {
+        gravelVertices += 1;
+        if (distanceToTrack(geometry, attribute.getX(i), -attribute.getZ(i)) < halfWidth + 8) gravelOnRoad += 1;
+      }
+      const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+      const ab = new THREE.Vector3(), ac = new THREE.Vector3();
+      for (let i = 0; index && i < index.count; i += 3) {
+        a.fromBufferAttribute(attribute, index.getX(i));
+        b.fromBufferAttribute(attribute, index.getX(i + 1));
+        c.fromBufferAttribute(attribute, index.getX(i + 2));
+        const normal = ab.subVectors(b, a).cross(ac.subVectors(c, a)).normalize();
+        if (normal.y <= 0) gravelDown += 1;
+      }
+    });
+    check(gravelVertices > 300, `${trackId}: gravel has real geometry`, `${gravelVertices} vertices`);
+    check(gravelOnRoad === 0, `${trackId}: gravel traps sit outside the asphalt`, `${gravelOnRoad} vertices on the road`);
+    check(gravelDown === 0, `${trackId}: gravel traps face up`);
+
+    // The Armco bottom edge follows the ground, not the road: if it followed the
+    // road it would float where the terrain dips away from the track.
+    const rail = rails[0];
+    const railPosition = rail.geometry.getAttribute('position');
+    let worstFloat = 0;
+    for (let i = 0; i < railPosition.count; i += 2) {
+      const x = railPosition.getX(i);
+      const z = -railPosition.getZ(i);
+      const expected = terrainHeightAt(field, x, z);
+      worstFloat = Math.max(worstFloat, Math.abs(railPosition.getY(i) - expected));
+    }
+    check(worstFloat < 0.02, `${trackId}: the Armco stands on the ground`, `worst gap ${worstFloat.toFixed(3)} m`);
+
+    // Grandstands are the biggest object on the site; their instances must be
+    // behind the barrier and must not be buried.
+    const standMesh = instanced.find((mesh) => mesh.name === 'grandstand');
+    const standPositions = instances(standMesh);
+    const standMin = Math.min(...standPositions.map((position) => distanceToTrack(geometry, position.x, -position.z)));
+    check(standMin > halfWidth + 18, `${trackId}: grandstands are behind the barrier`, `closest ${standMin.toFixed(1)} m`);
+    let buriedSeats = 0;
+    for (const position of standPositions) {
+      if (position.y < terrainHeightAt(field, position.x, -position.z) - 0.05) buriedSeats += 1;
+    }
+    check(buriedSeats === 0, `${trackId}: no grandstand row is buried in the ground`, `${buriedSeats} rows`);
+
+    // Trees: never on the circuit, always on the ground.
+    let treesOnRoad = 0;
+    let floatingTrees = 0;
+    for (const name of ['trees-conifer', 'trees-broadleaf']) {
+      const mesh = instanced.find((item) => item.name === name);
+      if (!mesh) continue;
+      for (const position of instances(mesh)) {
+        if (distanceToTrack(geometry, position.x, -position.z) < halfWidth + 24) treesOnRoad += 1;
+        if (Math.abs(position.y - terrainHeightAt(field, position.x, -position.z)) > 0.05) floatingTrees += 1;
+      }
+    }
+    check(treesOnRoad === 0, `${trackId}: no tree stands on the circuit or inside the barrier`);
+    check(floatingTrees === 0, `${trackId}: trees are planted, not floating`, `${floatingTrees} floating`);
+
+    // The pit lane and its wall live on the start straight, on the right.
+    const pitMesh = group.getObjectByName('pit-lane');
+    check(Boolean(pitMesh), `${trackId}: pit lane geometry exists`);
+  }
+
+  // Cross-check the render mirror: an object's render x is the sim x, and its
+  // render z is -z. Getting this wrong puts every grandstand across the road.
+  const monza = getTrackGeometry('monza');
+  const field = prepareTerrain(monza);
+  const rail = buildBarrierGeometry(field, monza.spec.widthM / 2 + 21, 0.62);
+  const first = monza.samples[0];
+  const railPosition = rail.getAttribute('position');
+  check(
+    Math.abs(railPosition.getX(0) - (first.x + -Math.sin(first.heading) * (monza.spec.widthM / 2 + 21))) < 0.01 &&
+      Math.abs(railPosition.getZ(0) - toRenderZ(first.z + Math.cos(first.heading) * (monza.spec.widthM / 2 + 21))) < 0.01,
+    'barrier geometry mirrors z exactly once',
+  );
 }
 
 /* ------------------------------------------------------- interface fit -- */

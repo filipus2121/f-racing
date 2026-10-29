@@ -18,9 +18,9 @@ import { rulesetForPreset, defaultWeekendSessions } from '../data/rulesets';
  */
 
 const STORAGE_KEY = 'fracing.appstate.v1';
-// 2: the driving screen now honours the assist toggles, so a stored value from
-// an older build was never actually applied and cannot be trusted as a choice.
-const SCHEMA_VERSION = 2;
+// 3: the circuit list shrank to Volkovo and Monza, so a saved selection (or a
+// weekend plan) can point at a track that no longer exists.
+const SCHEMA_VERSION = 3;
 
 export const DEFAULT_PROFILE: Profile = {
   driverName: 'Alex Volkov',

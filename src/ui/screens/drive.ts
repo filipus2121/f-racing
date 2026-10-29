@@ -8,6 +8,7 @@ import { nextCorner } from '../../core/track';
 import { DriveScene } from '../../render/driveScene';
 import { InputManager, type DriveInput } from '../../input/inputManager';
 import { h, trackMap } from '../dom';
+import { engineAudio, type DrivingAudioState, type TyreSurface } from '../../audio/engineAudio';
 import type { I18nKey } from '../../i18n';
 
 export interface DriveModeOptions {
@@ -239,6 +240,19 @@ export function openDriveMode(options: DriveModeOptions): void {
     overlay.append(note);
   }
 
+  // Sound. The click that opened this screen is the user gesture the browser
+  // needs, so the context can start here; if the platform still refuses, the
+  // sim keeps running silently rather than throwing.
+  engineAudio.setVolumes({
+    master: options.state.settings.masterVolume,
+    engine: options.state.settings.engineVolume,
+    tyres: options.state.settings.tyreVolume,
+  });
+  engineAudio.setMuted(false);
+  void engineAudio.ensure();
+  const soundBadge = h('span', { class: 'drive-sound', text: t('drive.sound.on') });
+  fpsBadge.after(soundBadge);
+
   let paused = false;
   let last = performance.now();
   let frameHandle = 0;
@@ -268,6 +282,11 @@ export function openDriveMode(options: DriveModeOptions): void {
     }
     if (event.code === 'KeyP') togglePause();
     if (event.code === 'KeyR') session.reset();
+    if (event.code === 'KeyM') {
+      engineAudio.setMuted(!engineAudio.isMuted);
+      soundBadge.textContent = engineAudio.isMuted ? t('drive.sound.off') : t('drive.sound.on');
+      soundBadge.classList.toggle('is-off', engineAudio.isMuted);
+    }
   };
   window.addEventListener('keydown', onKey);
 
@@ -278,6 +297,7 @@ export function openDriveMode(options: DriveModeOptions): void {
     window.removeEventListener('keydown', onKey);
     window.removeEventListener('resize', onResize);
     input.detach();
+    engineAudio.dispose();
     scene?.dispose();
     overlay.remove();
     active = null;
@@ -327,6 +347,32 @@ export function openDriveMode(options: DriveModeOptions): void {
       },
       dt,
     );
+
+    // Audio gets the same numbers the dashboard does. Slip is averaged over the
+    // four wheels; the fronts howl first in a real car, but a single bus is
+    // enough to tell the player the tyre is gone.
+    const halfWidth = geometry.spec.widthM / 2;
+    const lateral = state.timing.lateralM;
+    const slip = state.telemetry.wheels.reduce((sum, wheel) => sum + Math.abs(wheel.slipRatio), 0) / 4;
+    const surface: TyreSurface = state.timing.offTrack
+      ? Math.abs(lateral) > halfWidth + 8 ? 'grass' : 'gravel'
+      : Math.abs(lateral) > halfWidth - 1.2 ? 'kerb' : 'asphalt';
+    const audioState: DrivingAudioState = {
+      rpm: state.telemetry.rpm,
+      throttle: driveInput.throttle,
+      brake: driveInput.brake,
+      speedMs: state.telemetry.speedMs,
+      gear: state.telemetry.gear,
+      slipRatio: slip,
+      steer: driveInput.steer,
+      lateralM: lateral,
+      halfWidthM: halfWidth,
+      offTrack: state.timing.offTrack,
+      travelledM: Math.abs(state.telemetry.speedMs) * dt,
+      limiter: state.telemetry.rpm > car.engine.redlineRpm * 0.985,
+      onKerb: surface === 'kerb',
+    };
+    engineAudio.update(audioState, dt);
 
     updateHud(state, driveInput, car);
 
