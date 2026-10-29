@@ -49,7 +49,7 @@ check(text().includes('1 487') || text().includes('1487'), 'profile iRating show
 check(!text().includes('undefined'), 'no literal "undefined" leaked into the UI');
 check(!text().includes('[object Object]'), 'no "[object Object]" leaked into the UI');
 check(!text().includes('validate.'), 'no raw validation keys leaked');
-check($$('.launch-button').length >= 1, 'launch button present');
+check($$('.launch-button').length >= 2, 'launch and test-drive buttons both present');
 
 // 1 → 6: every section must mount
 for (const label of ['Уик-энд', 'Гараж', 'Дирекция гонки', 'Настройки', 'Профиль']) {
@@ -84,7 +84,9 @@ check(text().includes('Быстрая гонка'), 'interface switches back to 
 
 // Launch flow
 clickText('.rail-item', 'Быстрая гонка');
-const launch = $$('.launch-button')[0];
+// The config path is the secondary button; the primary one goes straight
+// into the car and is covered at the end of the suite.
+const launch = $('.launch-button.is-secondary');
 launch.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
 check(!!$('.modal'), 'launch opens the session modal');
 const modalText = $('.modal') ? $('.modal').textContent : '';
@@ -115,11 +117,12 @@ check(text().includes('Гараж') && !!$('.showroom, .empty-state'), 'hotkey 3
 (async () => {
   const drive = require('./.out/ui/app.cjs');
   clickText('.rail-item', 'Быстрая гонка');
-  const again = $('.launch-button');
-  again.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  const configBtn = $('.launch-button.is-secondary');
+  check(!!configBtn, 'quick race offers the config path');
+  configBtn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
   check(!!$('.modal'), 'launch modal opens for the driving test');
-  const startBtn = $$('.modal .primary-button').find((b) => (b.textContent || '').includes('На трассу'));
-  check(!!startBtn, 'modal offers a drive button');
+  const startBtn = $('.modal .drive-cta-button');
+  check(!!startBtn, 'the modal carries a prominent drive button');
   startBtn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
 
   check(!!$('.drive-overlay'), 'driving view mounts');
@@ -144,6 +147,16 @@ check(text().includes('Гараж') && !!$('.showroom, .empty-state'), 'hotkey 3
   document.dispatchEvent(new window.KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true }));
   check(!$('.drive-overlay'), 'escape again returns to the menu');
   check(!document.body.classList.contains('is-driving'), 'body leaves driving mode');
+
+  // The short path: straight from the menu into the car, no modal in between.
+  const testDrive = $('.launch-button.is-drive');
+  check(!!testDrive, 'quick race has a direct test-drive button');
+  testDrive.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  check(!!$('.drive-overlay'), 'test drive puts the player in the car without a modal');
+  check(!$('.modal'), 'no modal is left behind');
+  document.dispatchEvent(new window.KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true }));
+  document.dispatchEvent(new window.KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true }));
+  check(!$('.drive-overlay'), 'leaving the test drive returns to the menu');
 
   console.log(`\n${pass} passed, ${fail} failed`);
   const fatal = errors.filter((e) => e.startsWith('error:'));

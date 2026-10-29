@@ -876,6 +876,53 @@ input, select { font-family: inherit; }
 
 .launch-button:hover { transform: translateY(-1px); background: #ff4c30; box-shadow: 0 12px 36px -12px rgba(255, 61, 31, 1); }
 .launch-button:active { transform: translateY(0); }
+.launch-button.is-secondary {
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--line-hi);
+  box-shadow: none;
+  padding: 13px 20px;
+}
+
+.launch-button.is-secondary:hover { background: rgba(255, 255, 255, 0.05); border-color: #3a4553; box-shadow: none; }
+.launch-button.is-secondary::before { display: none; }
+.launch-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+
+/* The one button that actually puts the player in the car. It has to be
+   impossible to miss inside a modal that is otherwise full of config output. */
+.drive-cta {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 14px;
+  margin-bottom: 16px;
+  border: 1px solid rgba(255, 61, 31, 0.35);
+  border-radius: var(--radius);
+  background: linear-gradient(180deg, rgba(255, 61, 31, 0.1), rgba(255, 61, 31, 0.02));
+}
+
+.drive-cta-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  padding: 15px 34px;
+  border: 0;
+  border-radius: 2px;
+  background: var(--accent);
+  color: #0a0c10;
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+  box-shadow: 0 10px 34px -12px rgba(255, 61, 31, 0.95);
+  transition: transform 0.16s var(--ease), background 0.16s;
+}
+
+.drive-cta-button:hover { transform: translateY(-1px); background: #ff4c30; }
+.drive-cta-button:active { transform: translateY(0); }
+
 .launch-icon { width: 17px; height: 17px; }
 .launch-hint { font-family: var(--mono); font-size: 10px; color: var(--dim); letter-spacing: 0.04em; }
 
