@@ -114,6 +114,54 @@ const CIRCUITS = [
     chicaneBias: 0.1,
   },
   {
+    // Not searched: Monza with the Rettifilo chicane (real turns 1–2) removed,
+    // so the start/finish straight runs straight into Curva Grande.
+    //
+    // Hand-authored from the real corner sequence — Curva Grande, Roggia,
+    // Lesmo 1 and 2, Ascari, Parabolica — with the sweeps already summing to
+    // −360° so the heading closes by construction. Only the straight lengths
+    // are solved to close the position, which keeps every corner's radius and
+    // sweep exactly as authored. It is a faithful *schematic*, not a surveyed
+    // copy of the real circuit.
+    id: 'monza',
+    name: 'Autodromo di Monza',
+    city: 'Monza',
+    country: 'Italy',
+    countryCode: 'IT',
+    direction: 'cw',
+    targetLengthM: 5760,
+    widthM: 13,
+    elevationM: 14,
+    rotateDeg: 0,
+    cornerRange: [9, 9],
+    radiusRange: [40, 170],
+    straightRange: [900, 1300],
+    straightBias: 0.6,
+    chicaneBias: 0,
+    authoredClosure: true,
+    segments: [
+      ['s', 1400],           // start/finish straight (no Rettifilo)
+      ['t', -85, 220],       // Curva Grande
+      ['s', 220],
+      ['t', 45, 55],         // Variante della Roggia, left
+      ['s', 45],
+      ['t', -63, 50],        // Roggia, right
+      ['s', 300],
+      ['t', -75, 60],        // Lesmo 1
+      ['s', 90],
+      ['t', -70, 55],        // Lesmo 2
+      ['s', 700],            // Serraglio (back straight)
+      ['t', 55, 80],         // Ascari, left
+      ['s', 55],
+      ['t', -65, 60],        // Ascari, right
+      ['s', 55],
+      ['t', 50, 90],         // Ascari, left
+      ['s', 300],
+      ['t', -157, 165],      // Parabolica
+      ['s', 420],
+    ],
+  },
+  {
     id: 'kestrel-bay',
     seed: 918273,
     name: 'Kestrel Bay',
@@ -133,24 +181,131 @@ const CIRCUITS = [
   },
 ];
 
+
+/**
+ * Closure for hand-authored layouts.
+ *
+ * `refineClosure` is free to bend every corner a little, which is right for a
+ * searched scribble but wrong for a circuit that was drawn on purpose: it turns
+ * a Lesmo into a gentle kink. For authored segments the sweeps already sum to
+ * ±360°, so only the straight lengths have to absorb the closure error. This
+ * solves that with a minimum-norm Newton step — the smallest possible change in
+ * the straights that lands the last point on the first.
+ */
+function closeByStraights(segs, toleranceM = 0.4) {
+  const wrapPi = (a) => {
+    let d = a;
+    while (d > Math.PI) d -= Math.PI * 2;
+    while (d < -Math.PI) d += Math.PI * 2;
+    return d;
+  };
+  const endOf = (probe) => {
+    const pts = integrate(probe, 0);
+    const end = pts[pts.length - 1];
+    return { x: end.x, z: end.z, heading: end.heading };
+  };
+
+  const straightIndexes = segs.map((seg, i) => (seg[0] === 's' ? i : -1)).filter((i) => i >= 0);
+  if (straightIndexes.length < 2) throw new Error('need at least two straights to close a layout');
+
+  for (let iter = 0; iter < 60; iter++) {
+    const cur = endOf(segs);
+    const gap = Math.hypot(cur.x, cur.z);
+    if (gap < toleranceM) return { segs, gap: Math.hypot(...gapOf(integrate(segs, 0))), headingError: wrapPi(cur.heading), iterations: iter };
+
+    const columns = straightIndexes.map((i) => {
+      const probe = segs.map((seg) => seg.slice());
+      probe[i][1] += 1;
+      const moved = endOf(probe);
+      return [moved.x - cur.x, moved.z - cur.z];
+    });
+    const A = [[0, 0], [0, 0]];
+    for (const c of columns) {
+      A[0][0] += c[0] * c[0];
+      A[0][1] += c[0] * c[1];
+      A[1][0] += c[1] * c[0];
+      A[1][1] += c[1] * c[1];
+    }
+    const det = A[0][0] * A[1][1] - A[0][1] * A[1][0];
+    if (Math.abs(det) < 1e-9) throw new Error('straights cannot close this layout');
+    const b = [-cur.x, -cur.z];
+    const lam = [
+      (A[1][1] * b[0] - A[0][1] * b[1]) / det,
+      (-A[1][0] * b[0] + A[0][0] * b[1]) / det,
+    ];
+    straightIndexes.forEach((index, k) => {
+      const delta = (columns[k][0] * lam[0] + columns[k][1] * lam[1]) * 0.85;
+      segs[index][1] = Math.max(40, Number((segs[index][1] + clamp(delta, -250, 250)).toFixed(2)));
+    });
+  }
+  const end = endOf(segs);
+  return { segs, gap: Math.hypot(end.x, end.z), headingError: wrapPi(end.heading), iterations: 60 };
+}
+
 /* ---------------------------------------------------------- geometry --- */
 const STEP = 2; // integration step during search, metres
 
-/** Build samples {x, z, s, heading} from authored segments. */
+/**
+ * Build samples {x, z, s, heading} from authored segments.
+ *
+ * Corners get clothoid-like transitions: curvature ramps from zero to 1/R over
+ * a short spiral at the entry and back over one at the exit. A real circuit is
+ * never a straight line butting into a constant-radius arc — that step in
+ * curvature is what makes a car understeer wide entering a corner and why
+ * driving schools talk about "turning in" rather than "turning".
+ */
 function integrate(segs, rotateDeg) {
+  const STEP = 2;
   const pts = [{ x: 0, z: 0, s: 0, heading: rad(rotateDeg) }];
   let s = 0;
+  const push = (heading, ds) => {
+    const prev = pts[pts.length - 1];
+    s += ds;
+    pts.push({ x: prev.x + Math.cos(heading) * ds, z: prev.z + Math.sin(heading) * ds, s, heading });
+  };
+
   for (const [kind, a, b] of segs) {
-    const length = kind === 's' ? a : Math.abs(rad(a)) * b;
-    const steps = Math.max(2, Math.round(length / STEP));
-    const ds = length / steps;
-    let heading = pts[pts.length - 1].heading;
-    for (let i = 0; i < steps; i++) {
-      if (kind === 't') heading += rad(a) / steps;
-      const prev = pts[pts.length - 1];
-      s += ds;
-      pts.push({ x: prev.x + Math.cos(heading) * ds, z: prev.z + Math.sin(heading) * ds, s, heading });
+    if (kind === 's') {
+      const steps = Math.max(2, Math.round(a / STEP));
+      const ds = a / steps;
+      for (let i = 0; i < steps; i++) push(pts[pts.length - 1].heading, ds);
+      continue;
     }
+
+    const total = Math.abs(rad(a));
+    const sign = Math.sign(a) || 1;
+    const radius = Math.max(12, b);
+    const kappa = 1 / radius;
+
+    // Spiral length: long enough to be gradual, short enough that a chicane
+    // still reads as a chicane.
+    let ramp = Math.min(34, radius * 0.55);
+    let rampAngle = 0.5 * kappa * ramp;
+    if (2 * rampAngle > total * 0.8) {
+      // No room for two spirals: use a single symmetric ramp up and down.
+      ramp = (total * 0.8) / kappa;
+      rampAngle = 0.5 * kappa * ramp;
+    }
+    const arcAngle = total - 2 * rampAngle;
+
+    const run = (angle, curvatureFrom, curvatureTo, length) => {
+      const steps = Math.max(2, Math.round(length / STEP));
+      const ds = length / steps;
+      for (let i = 0; i < steps; i++) {
+        const t0 = i / steps;
+        const t1 = (i + 1) / steps;
+        const k0 = curvatureFrom + (curvatureTo - curvatureFrom) * t0;
+        const k1 = curvatureFrom + (curvatureTo - curvatureFrom) * t1;
+        const dHeading = sign * 0.5 * (k0 + k1) * ds;
+        push(pts[pts.length - 1].heading + dHeading / 2, ds);
+        pts[pts.length - 1].heading += dHeading / 2;
+      }
+      void angle;
+    };
+
+    run(rampAngle, 0, kappa, ramp);
+    if (arcAngle > 1e-4) run(arcAngle, kappa, kappa, arcAngle * radius);
+    run(rampAngle, kappa, 0, ramp);
   }
   return pts;
 }
@@ -599,28 +754,47 @@ for (const cfg of CIRCUITS) {
   let valid = 0;
   const attempts = 900;
 
-  for (let attempt = 0; attempt < attempts; attempt++) {
-    const segs = proposeSegments(cfg, rng);
-    let pts = integrate(segs, cfg.rotateDeg);
-    const rawGap = Math.hypot(...gapOf(pts));
-    const rawLength = perimeterOf(pts);
-    if (rawGap > rawLength * 0.35) continue;
-    pts = closeLoop(pts, rawLength);
-    const gap = Math.hypot(...gapOf(pts));
-    if (gap > 1.5) continue;
-
+  if (cfg.authoredClosure) {
+    const closed = closeByStraights(cfg.segments.map((seg) => seg.slice()));
+    const pts = integrate(closed.segs, cfg.rotateDeg);
     const scale = cfg.targetLengthM / perimeterOf(pts);
     const scored = scoreCandidate(cfg, pts, scale);
-    if (!scored) continue;
-    valid++;
-    if (!best || scored.score < best.score) best = { ...scored, segs, pts, scale, gap };
+    if (!scored) throw new Error(`authored layout for ${cfg.id} is invalid (self-intersecting?)`);
+    valid = 1;
+    best = { ...scored, segs: closed.segs, pts, scale, gap: closed.gap, authored: true };
+  } else {
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      const segs = proposeSegments(cfg, rng);
+      let pts = integrate(segs, cfg.rotateDeg);
+      const rawGap = Math.hypot(...gapOf(pts));
+      const rawLength = perimeterOf(pts);
+      if (rawGap > rawLength * 0.35) continue;
+      pts = closeLoop(pts, rawLength);
+      const gap = Math.hypot(...gapOf(pts));
+      if (gap > 1.5) continue;
+
+      const scale = cfg.targetLengthM / perimeterOf(pts);
+      const scored = scoreCandidate(cfg, pts, scale);
+      if (!scored) continue;
+      valid++;
+      if (!best || scored.score < best.score) best = { ...scored, segs, pts, scale, gap };
+    }
   }
 
   if (!best) throw new Error(`no valid layout found for ${cfg.id}`);
 
   // Refine the winner: minimal corrections keep straights straight and close
-  // the loop in position and heading.
-  const refined = refineClosure(best.segs, cfg.rotateDeg);
+  // the loop in position and heading. Authored layouts keep their corners
+  // untouched and are closed on straight lengths alone.
+  const refined = cfg.authoredClosure
+    ? {
+        segs: best.segs,
+        pts: integrate(best.segs, cfg.rotateDeg),
+        gap: best.gap,
+        headingError: 0,
+        netTurn: 360,
+      }
+    : refineClosure(best.segs, cfg.rotateDeg);
   const refinedScale = cfg.targetLengthM / perimeterOf(refined.pts);
   const refinedScored = scoreCandidate(cfg, refined.pts, refinedScale);
   const accepted = refined.gap < 1.5 && refined.headingError < 0.01 && refinedScored !== null;

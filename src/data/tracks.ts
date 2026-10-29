@@ -84,6 +84,41 @@ const SPECS: TrackSpec[] = [
     tagsEn: ['Long straights', 'Desert', 'High speed'],
   },
   {
+    id: 'monza',
+    name: 'Autodromo di Monza',
+    city: 'Monza',
+    countryRu: 'Италия',
+    countryEn: 'Italy',
+    countryCode: 'IT',
+    widthM: 13,
+    direction: 'cw',
+    controlPoints: [],
+    elevationM: 14,
+    sectorSplits: [0.33, 0.66, 1],
+    // Long straights, only nine corners: the lap lives on straight-line speed,
+    // and without the Rettifilo chicane the run from Parabolica to Curva Grande
+    // is over 1.4 km.
+    referenceLapS: 103.5,
+    accent: '#e01b2b',
+    tagsRu: ['Без Реттифило', 'Длинные прямые', 'Высокая скорость'],
+    tagsEn: ['No Rettifilo', 'Long straights', 'High speed'],
+    // Named after the real corners. With the Rettifilo chicane gone, Curva
+    // Grande is the first corner of the lap, so the numbering would lie anyway.
+    // Names are proper nouns, so they stay the same in both languages; whether
+    // the corner goes left or right is already shown by the HUD arrow.
+    cornerNames: [
+      'Curva Grande',
+      'Roggia 1',
+      'Roggia 2',
+      'Lesmo 1',
+      'Lesmo 2',
+      'Ascari 1',
+      'Ascari 2',
+      'Ascari 3',
+      'Parabolica',
+    ],
+  },
+  {
     id: 'kestrel-bay',
     name: 'Kestrel Bay',
     city: 'Victoria',

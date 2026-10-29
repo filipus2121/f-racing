@@ -1,6 +1,14 @@
 import * as THREE from 'three';
 import type { CarSpec, TrackGeometry } from '../core/types';
-import { buildTrackRibbon, toRenderZ } from './trackMesh';
+import {
+  buildKerbGeometry,
+  buildTrackRibbon,
+  buildChequerGeometry,
+  makeBoardTexture,
+  makeGrassTexture,
+  sampleNormal,
+  toRenderZ,
+} from './trackMesh';
 
 /**
  * The driving view.
@@ -109,104 +117,141 @@ export class DriveScene {
     const centreX = (bounds.minX + bounds.maxX) / 2;
     const centreZ = (bounds.minZ + bounds.maxZ) / 2;
 
+    // Mown grass, not a flat green sheet: the alternating bands are what give
+    // any sense of speed once the car is on a straight.
+    const grassTexture = makeGrassTexture();
     const ground = new THREE.Mesh(
       new THREE.PlaneGeometry(size, size, 1, 1),
-      new THREE.MeshStandardMaterial({ color: 0x51663c, roughness: 0.98, metalness: 0 }),
+      new THREE.MeshStandardMaterial({
+        color: grassTexture ? 0xffffff : 0x51663c,
+        map: grassTexture ?? null,
+        roughness: 0.98,
+        metalness: 0,
+      }),
     );
     ground.rotation.x = -Math.PI / 2;
-    ground.position.set(centreX, -0.06, centreZ);
+    ground.position.set(centreX, -0.08, centreZ);
     ground.receiveShadow = true;
     this.scene.add(ground);
-
-    // An asphalt runoff apron slightly wider than the track makes the edges read
-    // as a circuit rather than a ribbon on a lawn.
-    const apron = new THREE.Mesh(
-      new THREE.PlaneGeometry(size * 0.55, size * 0.55),
-      new THREE.MeshStandardMaterial({ color: 0x3d4038, roughness: 1 }),
-    );
-    apron.rotation.x = -Math.PI / 2;
-    apron.position.set(centreX, -0.04, centreZ);
-    this.scene.add(apron);
   }
 
   private buildTrack(): void {
     const { geometry } = this.options;
     const width = geometry.spec.widthM;
 
-    const surface = new THREE.Mesh(
-      buildTrackRibbon(geometry, { widthM: width, liftM: 0.05 }),
-      new THREE.MeshStandardMaterial({ color: 0x2c2f34, roughness: 0.92, metalness: 0.02 }),
-    );
-    surface.receiveShadow = true;
-    this.scene.add(surface);
-
-    // Kerb strips: a thin ribbon either side, alternating red and white.
-    const kerbMaterial = new THREE.MeshStandardMaterial({ color: 0xc9423a, roughness: 0.7 });
-    const kerbMaterial2 = new THREE.MeshStandardMaterial({ color: 0xe9edf1, roughness: 0.7 });
+    // Run-off either side. Real circuits have asphalt or gravel here, and it is
+    // the first thing that tells the eye where the circuit ends: without it the
+    // asphalt and the grass meet with nothing in between.
+    // A strip of grass between the white line and the run-off keeps the two
+    // greys from merging into one wide road.
+    const runOff = new THREE.MeshStandardMaterial({ color: 0x76786e, roughness: 0.96 });
     for (const side of [-1, 1]) {
-      const samples = geometry.samples;
-      const geo = new THREE.BufferGeometry();
-      const positions: number[] = [];
-      const indices: number[] = [];
-      let vertex = 0;
-      for (let i = 0; i < samples.length; i += 2) {
-        const a = samples[i]!;
-        const b = samples[Math.min(i + 2, samples.length - 1)]!;
-        const nx = -Math.sin(a.heading);
-        const nz = Math.cos(a.heading);
-        const inner = width / 2 - 0.15;
-        const outer = width / 2 + 0.55;
-        const y = a.elevationM + 0.06;
-        positions.push(
-          a.x + nx * inner * side, y, toRenderZ(a.z + nz * inner * side),
-          a.x + nx * outer * side, y, toRenderZ(a.z + nz * outer * side),
-        );
-        if (i + 2 < samples.length) {
-          const nextIndex = vertex + 2;
-          positions.push(
-            b.x + nx * inner * side, b.elevationM + 0.06, toRenderZ(b.z + nz * inner * side),
-            b.x + nx * outer * side, b.elevationM + 0.06, toRenderZ(b.z + nz * outer * side),
-          );
-          indices.push(vertex, nextIndex, vertex + 1, vertex + 1, nextIndex, nextIndex + 1);
-          vertex += 2;
-        }
-      }
-      geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-      geo.setIndex(indices);
-      geo.computeVertexNormals();
-      const stripes = new THREE.Group();
-      // Alternate the two materials every few segments by splitting the strip.
-      stripes.add(new THREE.Mesh(geo, kerbMaterial));
-      this.scene.add(stripes);
+      const surface = new THREE.Mesh(
+        buildTrackRibbon(geometry, {
+          widthM: 8,
+          offsetM: side * (width / 2 + 2.2 + 4),
+          liftM: 0.015,
+        }),
+        runOff,
+      );
+      surface.receiveShadow = true;
+      this.scene.add(surface);
     }
 
-    // Start / finish line.
-    const start = geometry.start;
-    const line = new THREE.Mesh(
-      new THREE.BoxGeometry(1.6, 0.02, width),
-      new THREE.MeshStandardMaterial({ color: 0xf2f5f8, roughness: 0.6 }),
+    const asphalt = new THREE.Mesh(
+      buildTrackRibbon(geometry, { widthM: width, liftM: 0.05 }),
+      new THREE.MeshStandardMaterial({ color: 0x3b3f45, roughness: 0.94, metalness: 0.02 }),
     );
-    // A box is easier to reason about than a rotated plane: it is 1.6 m along
-    // the track and the width of the track across, turned to the track heading.
-    line.rotation.y = start.heading;
-    line.position.set(start.x, start.elevationM + 0.08, toRenderZ(start.z));
-    this.scene.add(line);
+    asphalt.receiveShadow = true;
+    this.scene.add(asphalt);
 
-    // Distance markers every 250 m, useful for judging braking points.
+    // White edge lines. These are the single most useful thing on the screen
+    // when you cannot see the road ahead: they bound the drivable surface for
+    // the whole lap, including round blind corners.
+    const lineMaterial = new THREE.MeshStandardMaterial({
+      color: 0xf3f6f9,
+      roughness: 0.6,
+      emissive: 0x1a1d21,
+      emissiveIntensity: 0.4,
+    });
+    for (const side of [-1, 1]) {
+      const line = new THREE.Mesh(
+        buildTrackRibbon(geometry, {
+          widthM: 0.34,
+          offsetM: side * (width / 2 - 0.34),
+          liftM: 0.062,
+        }),
+        lineMaterial,
+      );
+      this.scene.add(line);
+    }
+
+    // Kerbs at the corners, red and white in two-metre blocks.
+    const kerbs = new THREE.Mesh(
+      buildKerbGeometry(geometry, width),
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82 }),
+    );
+    kerbs.receiveShadow = true;
+    this.scene.add(kerbs);
+
+    // Start / finish: a chequered strip across the full width.
+    const startLine = new THREE.Mesh(
+      buildChequerGeometry(geometry, { widthM: width, depthM: 1.6 }),
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7 }),
+    );
+    this.scene.add(startLine);
+
+    // Braking boards: 150 / 100 / 50 m before every corner, on the outside of
+    // the turn, facing back down the track. On a circuit you cannot see across,
+    // these are what make a braking point a number instead of a guess.
+    const boardMaterialCache = new Map<number, THREE.Material>();
+    for (const corner of geometry.corners) {
+      const outside = corner.direction === 'left' ? -1 : 1;
+      for (const distance of [150, 100, 50]) {
+        const s = corner.startS - distance;
+        if (s < 10) continue;
+        const index = Math.min(geometry.samples.length - 1, Math.max(0, Math.round(s / (geometry.samples[1]!.s - geometry.samples[0]!.s))));
+        const sample = geometry.samples[index]!;
+        const { nx, nz } = sampleNormal(sample);
+        const offset = outside * (width / 2 + 3.4);
+        let material = boardMaterialCache.get(distance);
+        if (!material) {
+          const texture = makeBoardTexture(String(distance));
+          material = new THREE.MeshStandardMaterial({
+            map: texture ?? null,
+            color: texture ? 0xffffff : 0xe8eef6,
+            roughness: 0.75,
+          });
+          boardMaterialCache.set(distance, material);
+        }
+        const board = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.35, 0.1), material);
+        board.position.set(
+          sample.x + nx * offset,
+          sample.elevationM + 1.1,
+          toRenderZ(sample.z + nz * offset),
+        );
+        // Face back down the track, towards the car that is about to brake.
+        board.rotation.y = sample.heading - Math.PI / 2;
+        board.castShadow = true;
+        this.scene.add(board);
+      }
+    }
+
+    // Distance markers every 250 m on the left, so a driver can count down to a
+    // corner without a HUD.
     const markerMaterial = new THREE.MeshStandardMaterial({ color: 0xe8eef6, roughness: 0.8 });
+    const step = geometry.samples[1]!.s - geometry.samples[0]!.s;
     for (let s = 250; s < geometry.lengthM; s += 250) {
-      const sample = geometry.samples[Math.round(s / 2) % geometry.samples.length]!;
-      const marker = new THREE.Mesh(new THREE.BoxGeometry(0.35, 1.4, 0.35), markerMaterial);
-      const nx = -Math.sin(sample.heading);
-      const nz = Math.cos(sample.heading);
+      const sample = geometry.samples[Math.round(s / step) % geometry.samples.length]!;
+      const { nx, nz } = sampleNormal(sample);
+      const marker = new THREE.Mesh(new THREE.BoxGeometry(0.22, 1.6, 0.22), markerMaterial);
       marker.position.set(
-        sample.x + nx * (width / 2 + 3),
-        sample.elevationM + 0.7,
-        toRenderZ(sample.z + nz * (width / 2 + 3)),
+        sample.x + nx * (width / 2 + 2.2),
+        sample.elevationM + 0.8,
+        toRenderZ(sample.z + nz * (width / 2 + 2.2)),
       );
       marker.castShadow = true;
       this.scene.add(marker);
-      void kerbMaterial2;
     }
   }
 
@@ -353,8 +398,8 @@ export class DriveScene {
     this.chaseYaw += delta * Math.min(1, dt * 4.5);
 
     const speed = Math.abs(state.speedMs);
-    const distance = 6.4 + speed * 0.055;
-    const height = 2.5 + speed * 0.008;
+    const distance = 7.2 + speed * 0.05;
+    const height = 3.1 + speed * 0.012;
     const desired = new THREE.Vector3(
       state.x - Math.cos(this.chaseYaw) * distance,
       state.elevationM + height,
@@ -363,13 +408,13 @@ export class DriveScene {
     this.chasePosition.lerp(desired, Math.min(1, dt * 9));
     this.camera.position.copy(this.chasePosition);
 
-    const lookAhead = 6 + speed * 0.12;
+    const lookAhead = 12 + speed * 0.16;
     this.camera.lookAt(
       state.x + Math.cos(this.chaseYaw) * lookAhead,
       state.elevationM + 1.1,
       toRenderZ(state.z) - Math.sin(this.chaseYaw) * lookAhead,
     );
-    const targetFov = 60 + Math.min(16, speed * 0.32);
+    const targetFov = 62 + Math.min(14, speed * 0.26);
     this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 2);
     this.camera.updateProjectionMatrix();
 

@@ -60,12 +60,21 @@ function targetSpeed(geometry, s, lateralG, brakingG) {
   return limit;
 }
 
+// The test driver turns the wheel like a person, not like a relay: the
+// steering command is rate-limited and damped by the yaw rate. A pure
+// proportional heading error with a short lookahead is unstable at 160 km/h —
+// it snaps to full lock and spins, which says nothing about the circuit.
+let autopilotSteer = 0;
+
 function autopilot(session, dt) {
   const geometry = session.geometry;
   const vehicle = session.vehicle;
   const state = vehicle.telemetry({ steer: 0, throttle: 0, brake: 0 });
   const s = session.timing.s;
-  const lookAhead = Math.max(5, Math.min(18, 5 + Math.abs(state.speedMs) * 0.32));
+  const speed = Math.abs(state.speedMs);
+  // Look a long way down the road at speed: that is what makes a fast lap
+  // possible without the wheel sawing back and forth.
+  const lookAhead = Math.max(5, Math.min(26, 5 + speed * 0.45));
   const target = sampleAt(geometry, s + lookAhead);
   const dx = target.x - state.x;
   const dz = target.z - state.z;
@@ -73,7 +82,10 @@ function autopilot(session, dt) {
   while (headingError > Math.PI) headingError -= Math.PI * 2;
   while (headingError < -Math.PI) headingError += Math.PI * 2;
   // Positive steer turns the car towards +yaw, which is the left.
-  const steer = Math.max(-1, Math.min(1, headingError * 2.6));
+  const wantedSteer = Math.max(-1, Math.min(1, headingError * 3 - state.yawRate * 0.3));
+  const maxRate = 8;
+  autopilotSteer += Math.max(-maxRate * dt, Math.min(maxRate * dt, wantedSteer - autopilotSteer));
+  const steer = autopilotSteer;
 
   // A test driver, not a hot lap: keep a margin so it finishes reliably.
   const wanted = targetSpeed(geometry, s, 9.0, 8.0) * 0.92;
@@ -85,42 +97,51 @@ function autopilot(session, dt) {
 }
 
 /* ------------------------------------------------------------------ lap -- */
-{
-  const session = makeSession('volkovo', 'falcon-gt3r', { totalLaps: 1 });
+/** Drive a full lap with the test driver and collect what the session saw. */
+function runLap(trackId, carId) {
+  const session = makeSession(trackId, carId, { totalLaps: 1 });
   const dt = 1 / 120;
-  let maxLateral = 0;
-  let offTrackSamples = 0;
-  let frames = 0;
-  let lapTime = null;
+  autopilotSteer = 0;
+  const stats = { maxLateral: 0, offTrackSamples: 0, frames: 0, lapTime: null, progressJumps: 0 };
   let lastProgress = 0;
-  let progressJumps = 0;
 
   const maxTime = 400;
-  while (frames * dt < maxTime && !lapTime) {
+  while (stats.frames * dt < maxTime && !stats.lapTime) {
     const input = autopilot(session, dt);
     const frame = session.update(dt, input);
-    frames += 1;
-    if (frames > 240) {
-      maxLateral = Math.max(maxLateral, Math.abs(frame.timing.lateralM));
-      if (frame.timing.offTrack) offTrackSamples += 1;
+    stats.frames += 1;
+    if (stats.frames > 240) {
+      stats.maxLateral = Math.max(stats.maxLateral, Math.abs(frame.timing.lateralM));
+      if (frame.timing.offTrack) stats.offTrackSamples += 1;
       // Progress only wraps when the car crosses the line; any other backwards
       // jump means the projection lost the car and picked the wrong part of the
       // lap, which would silently corrupt lap timing.
-      const crossed = frame.timing.lastS !== null && lapTime === null;
-      if (!crossed && frame.timing.progress < lastProgress - 0.5) progressJumps += 1;
+      const crossed = frame.timing.lastS !== null && stats.lapTime === null;
+      if (!crossed && frame.timing.progress < lastProgress - 0.5) stats.progressJumps += 1;
       lastProgress = frame.timing.progress;
-      if (frame.timing.lastS !== null) lapTime = frame.timing.lastS;
+      if (frame.timing.lastS !== null) stats.lapTime = frame.timing.lastS;
     }
   }
+  return { session, stats };
+}
 
+for (const trackId of ['volkovo', 'monza']) {
+  const { session, stats } = runLap(trackId, 'falcon-gt3r');
   const geometry = session.geometry;
-  check(lapTime !== null, 'autopilot completes a lap', lapTime ? `${lapTime.toFixed(2)} s` : 'did not finish in 400 s');
-  check(lapTime !== null && lapTime > 60 && lapTime < 150, 'lap time is in the right order of magnitude', lapTime ? `${lapTime.toFixed(1)} s (quasi-steady estimate ${geometry.spec.referenceLapS} s)` : '—');
-  check(progressJumps === 0, 'lap progress never jumps backwards mid-lap', `${progressJumps} jumps`);
-  check(session.timing.sectors.every((sector) => sector !== null || true), 'sector clocks are filled as the lap runs');
-  check(session.lapsCompleted >= 1, 'lap counter increments on the start line', `${session.lapsCompleted}`);
-  check(maxLateral < geometry.spec.widthM, 'autopilot stays on the asphalt', `max ${maxLateral.toFixed(1)} m from centre, half-width ${(geometry.spec.widthM / 2).toFixed(1)} m`);
-  void offTrackSamples;
+  const label = trackId === 'volkovo' ? 'volkovo' : 'monza (no Rettifilo)';
+  check(stats.lapTime !== null, `${label}: autopilot completes a lap`, stats.lapTime ? `${stats.lapTime.toFixed(2)} s` : 'did not finish in 400 s');
+  check(
+    stats.lapTime !== null && stats.lapTime > geometry.spec.referenceLapS * 0.7 && stats.lapTime < geometry.spec.referenceLapS * 2.0,
+    `${label}: lap time is in the right order of magnitude`,
+    stats.lapTime ? `${stats.lapTime.toFixed(1)} s (reference ${geometry.spec.referenceLapS} s)` : '—',
+  );
+  check(stats.progressJumps === 0, `${label}: lap progress never jumps backwards mid-lap`, `${stats.progressJumps} jumps`);
+  check(stats.lapTime !== null && session.lapsCompleted >= 1, `${label}: lap counter increments on the start line`, `${session.lapsCompleted}`);
+  check(
+    stats.maxLateral < geometry.spec.widthM,
+    `${label}: autopilot stays on the asphalt`,
+    `max ${stats.maxLateral.toFixed(1)} m from centre, half-width ${(geometry.spec.widthM / 2).toFixed(1)} m`,
+  );
 }
 
 /* ------------------------------------------------------------- off track -- */

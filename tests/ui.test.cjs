@@ -42,7 +42,7 @@ const clickText = (sel, needle) => {
 mountApp(document.getElementById('app'));
 check($$('.rail-item').length === 6, 'rail has six sections');
 check(text().includes('Быстрая гонка'), 'quick race screen renders by default');
-check($$('.track-tile').length === 5, 'five tracks offered');
+check($$('.track-tile').length === 6, 'six tracks offered');
 check($$('.pick').length >= 5, 'picks rendered');
 check($$('svg.track-map').length >= 6, 'track maps drawn');
 check(text().includes('1 487') || text().includes('1487'), 'profile iRating shown in topbar');
@@ -57,6 +57,12 @@ for (const label of ['Уик-энд', 'Гараж', 'Дирекция гонки
   const heading = $('.section-title');
   check(!!heading && heading.textContent.length > 2, `section "${label}" renders a heading: ${heading ? heading.textContent : '—'}`);
 }
+
+// Settings: the assist toggles have to reflect real defaults, because the
+// driving screen now feeds them straight into the physics.
+clickText('.rail-item', 'Настройки');
+check(text().includes('Трекшн-контроль'), 'settings shows the traction control toggle');
+check(text().includes('Антиблокировка') || text().includes('ABS'), 'settings shows the ABS toggle');
 
 // Garage: tabs must switch, showroom must degrade to a fallback
 clickText('.rail-item', 'Гараж');
@@ -130,13 +136,29 @@ check(text().includes('Гараж') && !!$('.showroom, .empty-state'), 'hotkey 3
   check(!$('.modal'), 'menu modal closes when the session starts');
 
   const speedBefore = Number(($('.drive-speed-value') || {}).textContent || '0');
-  // Hold throttle for a moment; the loop runs on requestAnimationFrame.
+  // Hold throttle; the loop runs on requestAnimationFrame, and jsdom's frame
+  // clock is slow and irregular, so wait for the car to move rather than for a
+  // fixed number of milliseconds.
   document.dispatchEvent(new window.KeyboardEvent('keydown', { code: 'KeyW', key: 'w', bubbles: true }));
-  await new Promise((resolve) => setTimeout(resolve, 700));
-  const speedAfter = Number(($('.drive-speed-value') || {}).textContent || '0');
+  const readSpeed = () => Number(($('.drive-speed-value') || {}).textContent || '0');
+  let speedAfter = speedBefore;
+  const deadline = Date.now() + 5000;
+  while (readSpeed() <= speedBefore && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  speedAfter = readSpeed();
   check(speedAfter > speedBefore, `car accelerates under throttle (${speedBefore} → ${speedAfter} km/h)`);
-  check(($('.drive-gear-value') || {}).textContent !== 'N', 'gear indicator leaves neutral');
+  check(($('.drive-gear-value') || {}).textContent !== 'N', `gear indicator leaves neutral (${($('.drive-gear-value') || {}).textContent})`);
   check(!/undefined|NaN/.test($('.drive-hud').textContent || ''), 'HUD shows no undefined or NaN');
+
+  check(!!$('.drive-guide') && !!$('.drive-guide-arrow'), 'the HUD says which corner is next');
+  const aidsOn = $$('.drive-aid.is-on').map((el) => el.textContent);
+  check(aidsOn.includes('TC') && aidsOn.includes('ABS') && !aidsOn.includes('SC'), `the HUD shows the aids the physics is using (${aidsOn.join('/')})`);
+  check(!!$('.drive-map-svg') && !!$('.drive-map-car'), 'the HUD shows a live map of the lap');
+  // The car dot has to actually be inside the map, not stuck in a corner.
+  const dotX = Number($('.drive-map-car').getAttribute('cx'));
+  const dotY = Number($('.drive-map-car').getAttribute('cy'));
+  check(dotX >= 0 && dotX <= 100 && dotY >= 0 && dotY <= 100, `the car dot sits on the map (${dotX.toFixed(0)}, ${dotY.toFixed(0)})`);
 
   const wheelTemp = $$('.drive-tyre-temp')[0];
   check(!!wheelTemp && /\d+°/.test(wheelTemp.textContent), 'tyre temperatures are reported');

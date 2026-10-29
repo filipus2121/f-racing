@@ -1319,6 +1319,48 @@ body.is-driving { overflow: hidden; }
 }
 
 .drive-session { display: flex; flex-direction: column; gap: 6px; }
+
+/* Next-corner guide: an arrow that mirrors with the corner, a corner number and
+   the distance to turn-in. This is the answer to "where do I even go". */
+.drive-aids-badges { display: flex; gap: 5px; }
+.drive-aid {
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  padding: 3px 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(70, 82, 96, 0.9);
+  color: var(--dim);
+  text-transform: uppercase;
+}
+.drive-aid.is-on { color: #0b0f14; background: #7ee787; border-color: #7ee787; }
+
+.drive-guide {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 172px;
+}
+.drive-guide .micro { color: var(--dim); letter-spacing: 0.08em; text-transform: uppercase; }
+.drive-guide-row { display: flex; align-items: center; gap: 12px; }
+.drive-guide-arrow {
+  width: 46px;
+  height: 46px;
+  flex: 0 0 auto;
+  color: var(--accent, #ff4a1c);
+  filter: drop-shadow(0 0 6px rgba(255, 74, 28, 0.35));
+}
+.drive-guide[data-direction='left'] .drive-guide-arrow { transform: scaleX(-1); }
+.drive-guide.is-close .drive-guide-arrow { color: #ffd166; }
+.drive-guide.is-close .drive-guide-distance { color: #ffd166; }
+.drive-guide-text { display: flex; flex-direction: column; gap: 1px; line-height: 1.15; }
+.drive-guide-label { font-size: 19px; letter-spacing: 0.04em; color: #f2f4f8; }
+.drive-guide-distance { font-size: 15px; color: #e8eaee; }
+.drive-guide-direction { color: var(--dim); text-transform: uppercase; letter-spacing: 0.06em; }
+
+/* Mini-map: the whole lap, plus where the car is on it. */
+.drive-map { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
+.drive-map-svg { width: 92px; height: 92px; color: rgba(232, 234, 238, 0.45); }
+.drive-map-car { fill: #ff4a1c; stroke: #f4f7fa; stroke-width: 1; }
 .drive-session .micro { color: var(--dim); letter-spacing: 0.08em; text-transform: uppercase; }
 
 .drive-lap {

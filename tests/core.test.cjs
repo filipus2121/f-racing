@@ -108,9 +108,6 @@ check(validateConfig(bad, 'quick-race').some(i=>i.key==='validate.scLapWindow' &
   check(getTrackGeometry('nordkap') === getTrackGeometry('nordkap'), 'track geometry is cached and stable');
 }
 
-console.log(fail === 0 ? '\nALL CHECKS PASSED' : `\n${fail} CHECK(S) FAILED`);
-process.exitCode = fail ? 1 : 0;
-
 // World-coordinate continuity across the start line: no jump, no kink.
 {
   const { sampleAt } = require('./.out/core/src/core/track.js');
@@ -132,3 +129,20 @@ process.exitCode = fail ? 1 : 0;
   const wrapped = sampleAt(g, -5);
   check(Math.abs(wrapped.s - (g.lengthM - 5)) < 1e-6, 'negative distance wraps');
 }
+
+// Monza is drawn without the Rettifilo chicane, so its corners must still be
+// the real ones and the layout must close.
+{
+  const g = getTrackGeometry('monza');
+  const labels = g.corners.map((c) => c.label);
+  check(labels.length === 9, `monza has nine corners (${labels.length})`);
+  check(labels[0] === 'Curva Grande', `monza starts with Curva Grande, not the Rettifilo (${labels[0]})`);
+  check(labels[labels.length - 1] === 'Parabolica', `monza ends with Parabolica (${labels[labels.length - 1]})`);
+  const end = g.samples[g.samples.length - 1];
+  const start = g.samples[0];
+  check(Math.hypot(end.x - start.x, end.z - start.z) < 3, 'monza closes on itself');
+  check(g.longestStraightM > 900, `monza has a long start straight (${g.longestStraightM.toFixed(0)} m)`);
+}
+
+console.log(fail === 0 ? '\nALL CHECKS PASSED' : `\n${fail} CHECK(S) FAILED`);
+process.exitCode = fail ? 1 : 0;
