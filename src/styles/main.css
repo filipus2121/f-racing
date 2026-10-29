@@ -47,6 +47,26 @@ html, body {
   overflow: hidden;
 }
 
+/* Dynamic viewport height: on a browser whose own chrome slides away, 100% of
+   the layout viewport is taller than what you can actually see, and the bottom
+   of the menu ends up under the toolbar. */
+@supports (height: 100dvh) {
+  html, body { height: 100dvh; }
+}
+
+/*
+ * The shell is a fixed-height grid: top bar, content, status bar. Without a
+ * height on #app the percentage height of .app-shell resolves to auto, the
+ * grid grows to fit its content, and the middle row — the one that is supposed
+ * to scroll — never gets a bounded height. The whole interface then simply
+ * runs off the bottom of the window and is clipped by body { overflow: hidden },
+ * with no scrollbar anywhere. That is what "the menu does not fit" was.
+ */
+#app {
+  height: 100%;
+  min-height: 0;
+}
+
 body::before {
   /* fine engineering grid, only visible where the backdrop is darkest */
   content: '';
@@ -91,6 +111,7 @@ input, select { font-family: inherit; }
   position: relative;
   z-index: 2;
   height: 100%;
+  min-height: 0;
   display: grid;
   grid-template-columns: var(--rail-w) 1fr;
   grid-template-rows: var(--top-h) 1fr var(--status-h);
@@ -242,6 +263,8 @@ input, select { font-family: inherit; }
   flex-direction: column;
   gap: 4px;
   overflow-y: auto;
+  /* A grid item only scrolls if it is allowed to be smaller than its content. */
+  min-height: 0;
 }
 
 .rail-label {
@@ -320,9 +343,11 @@ input, select { font-family: inherit; }
   grid-area: content;
   overflow-y: auto;
   overflow-x: hidden;
+  min-height: 0;
   padding: 30px 34px 48px;
   scrollbar-width: thin;
   scrollbar-color: var(--line-hi) transparent;
+  overscroll-behavior: contain;
 }
 
 .content::-webkit-scrollbar { width: 10px; }
@@ -1223,6 +1248,38 @@ input, select { font-family: inherit; }
   font-size: 12.5px;
   border: 1px dashed var(--line);
   border-radius: var(--radius);
+}
+
+/* Height-based compaction. Width media queries say how wide the window is;
+   nothing used to say how *tall* it is, so a 1366×768 laptop got the same
+   30 px padding and 320 px hero map as a 27-inch monitor and had to scroll to
+   reach the launch button. */
+@media (max-height: 900px) {
+  .content { padding: 22px 28px 40px; }
+  .section-header { padding-bottom: 16px; margin-bottom: 18px; }
+  .section-title { font-size: clamp(23px, 2.4vw, 32px); }
+  .track-hero .track-map { height: 250px; }
+}
+
+@media (max-height: 760px) {
+  :root { --top-h: 54px; --status-h: 32px; }
+  .content { padding: 16px 22px 32px; }
+  .section-header { padding-bottom: 12px; margin-bottom: 14px; }
+  .section-title { font-size: clamp(20px, 2.1vw, 26px); }
+  .section-subtitle { margin-top: 6px; font-size: 12.5px; }
+  .track-hero { gap: 18px; }
+  .track-hero .track-map { height: 200px; }
+  .card-body { padding: 12px 14px 14px; }
+  .rail { padding: 12px 10px; }
+  .rail-item { padding: 8px 10px; }
+  .rail-foot { display: none; }
+}
+
+@media (max-height: 620px) {
+  .content { padding: 12px 18px 24px; }
+  .track-hero .track-map { height: 150px; }
+  .eyebrow { margin-bottom: 6px; }
+  .chart { height: 72px; }
 }
 
 /* ------------------------------------------------------------ responsive */
