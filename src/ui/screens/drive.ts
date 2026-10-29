@@ -4,9 +4,10 @@ import { getTrackGeometry } from '../../data/tracks';
 import { getCar } from '../../data/cars';
 import { getWeather } from '../../data/weather';
 import { DriveSession } from '../../game/driveSession';
+import { nextCorner } from '../../core/track';
 import { DriveScene } from '../../render/driveScene';
 import { InputManager, type DriveInput } from '../../input/inputManager';
-import { h } from '../dom';
+import { h, trackMap } from '../dom';
 import type { I18nKey } from '../../i18n';
 
 export interface DriveModeOptions {
@@ -96,6 +97,48 @@ export function openDriveMode(options: DriveModeOptions): void {
   const fuelValue = h('span', { text: '—' });
   const fpsBadge = h('span', { class: 'micro drive-fps', text: '' });
 
+  // Next-corner guide. On a circuit where you cannot see the next corner, the
+  // two things that actually tell you where to go are the shape of the track on
+  // a map and how far away the next turn is.
+  const guideArrow = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  guideArrow.setAttribute('viewBox', '0 0 40 40');
+  guideArrow.setAttribute('class', 'drive-guide-arrow');
+  {
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    // A right-hand turn; CSS mirrors it for left-handers.
+    path.setAttribute('d', 'M12 35 V20 a7 7 0 0 1 7 -7 H27 M21 6 l8 7 -8 7');
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', 'currentColor');
+    path.setAttribute('stroke-width', '3.4');
+    path.setAttribute('stroke-linecap', 'round');
+    path.setAttribute('stroke-linejoin', 'round');
+    guideArrow.append(path);
+  }
+  const guideLabel = h('strong', { class: 'drive-guide-label', text: '—' });
+  const guideDistance = h('span', { class: 'drive-guide-distance', text: '—' });
+  const guideDirection = h('span', { class: 'micro drive-guide-direction', text: '' });
+  const guidePanel = h('div', { class: 'drive-panel drive-guide' }, [
+    h('div', { class: 'micro', text: t('drive.nextCorner') }),
+    h('div', { class: 'drive-guide-row' }, [guideArrow, h('div', { class: 'drive-guide-text' }, [guideLabel, guideDistance, guideDirection])]),
+  ]);
+
+  // Mini-map with a live car dot.
+  const bounds = geometry.bounds;
+  const mapSpan = Math.max(bounds.maxX - bounds.minX, bounds.maxZ - bounds.minZ) || 1;
+  const mapScale = 100 / mapSpan;
+  const mapOx = (100 - (bounds.maxX - bounds.minX) * mapScale) / 2;
+  const mapOy = (100 - (bounds.maxZ - bounds.minZ) * mapScale) / 2;
+  const trackMapSvg = trackMap({
+    path: geometry.svgPath,
+    accent: geometry.spec.accent,
+    start: geometry.mapStart,
+    className: 'drive-map-svg',
+  });
+  const carDot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+  carDot.setAttribute('r', '3.1');
+  carDot.setAttribute('class', 'drive-map-car');
+  trackMapSvg.append(carDot);
+
   const tyreRows = [0, 1, 2, 3].map((index) =>
     h('div', { class: `drive-tyre tyre-${index}` }, [
       h('span', { class: 'drive-tyre-label', text: ['FL', 'FR', 'RL', 'RR'][index]! }),
@@ -132,7 +175,9 @@ export function openDriveMode(options: DriveModeOptions): void {
             h('strong', {}, [lapValue, h('span', { class: 'drive-lap-sep', text: '/' }), lapTotal]),
           ]),
           fuelValue,
+          h('div', { class: 'drive-map' }, [h('div', { class: 'micro', text: t('drive.trackMap') }), trackMapSvg]),
         ]),
+        guidePanel,
         h('div', { class: 'drive-panel drive-tower' }, [
           h('div', { class: 'drive-tower-row' }, [h('span', { class: 'micro', text: t('drive.lap') }), currentTime]),
           h('div', { class: 'drive-tower-row' }, [h('span', { class: 'micro', text: t('drive.last') }), lastTime]),
@@ -326,6 +371,19 @@ export function openDriveMode(options: DriveModeOptions): void {
     sourceBadge.textContent = labels[driveInput.source] ?? t('drive.source.none');
     sourceBadge.dataset.source = driveInput.source;
     fuelValue.textContent = `${t('drive.fuel')} ${telemetry.fuelL.toFixed(1)} L`;
+
+    // Where to go next.
+    const corner = nextCorner(geometry, timing.s);
+    if (corner) {
+      const distance = ((corner.startS - timing.s) % geometry.lengthM + geometry.lengthM) % geometry.lengthM;
+      guideLabel.textContent = corner.label;
+      guideDistance.textContent = `${Math.round(distance)} m`;
+      guideDirection.textContent = `${corner.direction === 'left' ? t('drive.corner.left') : t('drive.corner.right')} · ${Math.round(corner.radiusM)} m`;
+      guidePanel.dataset.direction = corner.direction;
+      guidePanel.classList.toggle('is-close', distance < 70);
+    }
+    carDot.setAttribute('cx', String(mapOx + (telemetry.x - bounds.minX) * mapScale));
+    carDot.setAttribute('cy', String(mapOy + (telemetry.z - bounds.minZ) * mapScale));
 
     telemetry.wheels.forEach((wheel, index) => {
       const el = tyreRows[index]!;

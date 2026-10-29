@@ -87,6 +87,11 @@ const ru = {
   'drive.fuel': 'Топливо',
   'drive.session': 'Сессия',
   'drive.finished': 'Сессия завершена',
+  'drive.nextCorner': 'Следующий поворот',
+  'drive.trackMap': 'Трасса',
+  'drive.toCorner': 'до входа',
+  'drive.corner.right': 'правый',
+  'drive.corner.left': 'левый',
   'hud.fps': 'FPS',
 
   'screen.quickRace.title': 'Быстрая гонка',
@@ -527,6 +532,11 @@ const en: Record<I18nKey, string> = {
   'drive.fuel': 'Fuel',
   'drive.session': 'Session',
   'drive.finished': 'Session complete',
+  'drive.nextCorner': 'Next corner',
+  'drive.trackMap': 'Track',
+  'drive.toCorner': 'to turn-in',
+  'drive.corner.right': 'right',
+  'drive.corner.left': 'left',
   'hud.fps': 'FPS',
 
   'screen.quickRace.title': 'Quick race',
