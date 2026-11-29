@@ -187,6 +187,142 @@ for (const trackId of ['monza', 'volkovo']) {
   check(elevationBudget < 120000, 'the ground stays cheap enough to load instantly', `${elevationBudget} vertices for two circuits`);
 }
 
+/* ------------------------------------------------------------ tyre smoke -- */
+{
+  // The particle system drawn behind the car, exercised through a real drive:
+  // no smoke while cruising, smoke when the rears are cooked in a slide, and
+  // the puffs must actually go somewhere instead of piling up on the patch.
+  const { SmokeSystem } = require('./.out/core/src/render/tyreSmoke.js');
+  const { DriveSession } = require('./.out/core/src/game/driveSession.js');
+  const { getCar } = require('./.out/core/src/data/cars.js');
+  const { defaultSetup } = require('./.out/core/src/core/setup.js');
+  const { smokeSources } = require('./.out/core/src/render/tyreSmoke.js');
+
+  const carSpec = getCar('falcon-gt3r');
+  const track = getTrackGeometry('volkovo');
+  const session = new DriveSession({
+    car: carSpec,
+    geometry: track,
+    totalLaps: 0,
+    context: {
+      setup: defaultSetup(carSpec, track),
+      surfaceGrip: 1,
+      airTempC: 24,
+      trackTempC: 38,
+      autoShift: true,
+      aids: { antiLockBrakes: true, tractionControl: true, stabilityControl: false },
+    },
+  });
+  const dt = 1 / 120;
+  const system = new SmokeSystem();
+  const geometry = { wheelbaseM: 2.7, frontFraction: 0.54, trackWidthM: 1.68, radiusM: 0.34 };
+  const sourcesAt = () =>
+    smokeSources(
+      session.vehicle.telemetry({ steer: 0, throttle: 0, brake: 0 }).wheels.map((wheel) => ({
+        slideSpeedMs: wheel.slideSpeedMs,
+        surfaceTempC: wheel.surfaceTempC,
+        loadN: wheel.loadN,
+        forceN: Math.hypot(wheel.fx, wheel.fy),
+        sliding: true,
+        locked: wheel.locked,
+        spinning: wheel.spinning,
+      })),
+      { surface: 'asphalt', trackTempC: 38 },
+    );
+  const carState = () => {
+    const t = session.vehicle.telemetry({ steer: 0, throttle: 0, brake: 0 });
+    return { x: t.x, y: 0, z: t.z, yaw: t.yaw, speedMs: t.speedMs };
+  };
+
+  // 1. Cruising: get to 120 km/h in a straight line. Nothing should smoke.
+  for (let i = 0; i < 120 * 40; i += 1) {
+    const speed = Math.abs(session.vehicle.telemetry({ steer: 0, throttle: 0, brake: 0 }).speedMs);
+    if (speed > 33) break;
+    session.update(dt, { steer: 0, throttle: 0.85, brake: 0 });
+    system.update(sourcesAt(), carState(), geometry, 38, dt, () => 0.5);
+  }
+  check(system.liveCount === 0, 'a car at 120 km/h in a straight line makes no smoke at all', `${system.liveCount} puffs`);
+
+  // 2. Power slide: hold the lock on with the throttle down.
+  for (let i = 0; i < 120 * 5; i += 1) {
+    session.update(dt, { steer: 0.35, throttle: 1, brake: 0 });
+    system.update(sourcesAt(), carState(), geometry, 38, dt, () => 0.5);
+  }
+  const intensity = Math.max(...system.intensity);
+  check(intensity > 0.3, 'a power slide lights the rear tyres up', `peak ${intensity.toFixed(2)}`);
+  check(system.liveCount > 4, 'and it actually puts particles in the air', `${system.liveCount} live puffs`);
+
+  // 3. The puffs must trail behind and rise, not sit on the tyre.
+  const alive = system.puffs.filter((puff) => puff.alive);
+  const heights = alive.map((puff) => puff.y);
+  check(Math.max(...heights) > 0.4, 'the smoke rises off the road', `up to ${Math.max(...heights).toFixed(1)} m`);
+  const shown = alive.filter((puff) => puff.wheel >= 2).length;
+  check(shown > alive.length * 0.5, 'most of it comes from the driven wheels', `${shown}/${alive.length} rear puffs`);
+
+  // 4. Off the throttle the smoke stops being made and then clears away.
+  for (let i = 0; i < 120 * 2; i += 1) {
+    session.update(dt, { steer: 0, throttle: 0, brake: 1 });
+    system.update(sourcesAt(), carState(), geometry, 38, dt, () => 0.5);
+  }
+  const before = system.liveCount;
+  for (let i = 0; i < 120 * 8; i += 1) {
+    session.update(dt, { steer: 0, throttle: 0, brake: 1 });
+    system.update(sourcesAt(), carState(), geometry, 38, dt, () => 0.5);
+  }
+  check(system.liveCount < Math.max(1, before), 'smoke fades out once the tyre stops sliding', `${before} → ${system.liveCount} puffs`);
+
+  // 5. The pool has to be big enough that a settled plume is not made of puffs
+  //    recycled while still visible: at 22/s per wheel over a ~3 s life, a
+  //    third of the plume used to vanish the instant a puff was re-used.
+  {
+    const steady = new SmokeSystem();
+    const hot = smokeSources(
+      [0, 1, 2, 3].map((wheel) => ({
+        slideSpeedMs: 15,
+        surfaceTempC: 165,
+        loadN: 3800,
+        forceN: 4200,
+        sliding: true,
+        locked: false,
+        spinning: wheel >= 2,
+      })),
+      { surface: 'asphalt', trackTempC: 38 },
+    );
+    let recycled = 0;
+    let cursorSeen = 0;
+    for (let i = 0; i < 120 * 6; i += 1) {
+      const before = steady.puffs.filter((puff) => puff.alive).length;
+      steady.update(hot, { x: 0, y: 0, z: 0, yaw: 0, speedMs: 16 }, geometry, 38, 1 / 120, () => 0.5);
+      const after = steady.puffs.filter((puff) => puff.alive).length;
+      // A drop in the live count means a puff died, which is fine; what is not
+      // fine is the count being pinned at the pool size.
+      cursorSeen = Math.max(cursorSeen, after);
+      if (after < before) recycled += 1;
+    }
+    check(cursorSeen < steady.puffs.length, 'a settled plume does not saturate the pool', `${cursorSeen}/${steady.puffs.length} puffs live`);
+    check(steady.puffs.length >= 120, 'the pool holds a whole plume', `${steady.puffs.length} puffs`);
+    check(recycled > 0, 'and puffs still expire normally', `${recycled} frames with a death`);
+  }
+
+  // 6. Alpha for the renderer: a dead puff must contribute nothing, and a live
+  //    one must be dense enough to see — this is what the instanced shader uses.
+  {
+    const { SMOKE_DENSITY } = require('./.out/core/src/render/tyreSmoke.js');
+    const live = { ...system.puffs[0], alive: true, ageS: 0, lifeS: 2 };
+    const dead = { ...live, alive: false };
+    check(SmokeSystem.instanceAlpha(dead) === 0, 'a dead puff draws nothing', 'alpha 0');
+    check(Math.abs(SmokeSystem.instanceAlpha(live) - SMOKE_DENSITY) < 1e-9, 'a fresh puff is drawn at full density', `alpha ${SmokeSystem.instanceAlpha(live)}`);
+  }
+
+  // 7. A puff ages predictably: it grows and fades, and dies on schedule.
+  const puff = { ...system.puffs[0], ageS: 0, lifeS: 2, sizeM: 0.5, growth: 2, alive: true };
+  const sizeAtBirth = SmokeSystem.sizeAt(puff);
+  const sizeAtHalf = SmokeSystem.sizeAt({ ...puff, ageS: 1 });
+  check(sizeAtHalf > sizeAtBirth * 1.5, 'a puff grows as it ages', `${sizeAtBirth.toFixed(2)} → ${sizeAtHalf.toFixed(2)} m`);
+  check(SmokeSystem.opacityAt({ ...puff, ageS: 1 }) < 0.5, 'and fades as it grows');
+  check(SmokeSystem.opacityAt({ ...puff, ageS: 2 }) === 0, 'and is invisible at the end of its life');
+}
+
 /* --------------------------------------------------------- chase camera -- */
 {
   // The bug this exists for: the camera began at the world origin and

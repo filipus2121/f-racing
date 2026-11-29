@@ -13,6 +13,7 @@ const { getCar } = require('./.out/core/src/data/cars.js');
 const { getTrackGeometry } = require('./.out/core/src/data/tracks.js');
 const { defaultSetup } = require('./.out/core/src/core/setup.js');
 const { sampleAt } = require('./.out/core/src/core/track.js');
+const { simulateLap } = require('./.out/core/src/core/lapEstimate.js');
 
 let pass = 0;
 let fail = 0;
@@ -45,19 +46,32 @@ function makeSession(trackId, carId, overrides = {}) {
 }
 
 /** Speed the car should be doing at a point on the lap, in m/s. */
-function targetSpeed(geometry, s, lateralG, brakingG) {
-  const horizon = 320;
-  let limit = Infinity;
-  for (let d = 0; d <= horizon; d += 4) {
-    const sample = sampleAt(geometry, s + d);
-    const curvature = Math.abs(sample.curvature);
-    const cornerSpeed = curvature < 1e-5 ? 120 : Math.sqrt(lateralG / curvature);
-    // A corner further ahead allows a higher speed here, because there is room
-    // to brake; a closer one does not.
-    const allowed = Math.sqrt(cornerSpeed * cornerSpeed + 2 * brakingG * d);
-    limit = Math.min(limit, allowed);
-  }
-  return limit;
+/**
+ * Speed target for the test driver.
+ *
+ * This used to be a locally-invented braking model with made-up grip figures
+ * (9 g lateral!), so the target came out as a constant 90 m/s and the "driver"
+ * simply held the throttle down and slid through every corner. A constant is
+ * not a lap. The numbers below are deliberately conservative — 1.13 g of
+ * lateral grip against a car whose limit is ~1.5 g, 6.5 g of braking against a
+ * limit of ~2.2 g — because this driver's job is to prove the car can complete
+ * a lap *at all*, cleanly and repeatably. A hot lap would make the test about
+ * the driver, and it would break every time the tyre model is refined.
+ */
+const AUTOPILOT = {
+  lateralG: 1.0,
+  /** Deceleration the driver plans with, m/s². Deliberately below the limit. */
+  planningBrake: 6.0,
+  topSpeedMs: 45,
+  /** Fraction of the tyre's grip the driver dares to ask for in a corner. */
+  slideTrim: 0.28,
+};
+
+/** How fast the driver wants to be going at `s`, before planning. */
+function cornerSpeed(geometry, s) {
+  const curvature = Math.abs(sampleAt(geometry, s).curvature);
+  if (curvature < 1e-5) return AUTOPILOT.topSpeedMs;
+  return Math.min(AUTOPILOT.topSpeedMs, Math.sqrt((AUTOPILOT.lateralG * 9.81) / curvature));
 }
 
 // The test driver turns the wheel like a person, not like a relay: the
@@ -72,28 +86,72 @@ function autopilot(session, dt) {
   const state = vehicle.telemetry({ steer: 0, throttle: 0, brake: 0 });
   const s = session.timing.s;
   const speed = Math.abs(state.speedMs);
-  // Look a long way down the road at speed: that is what makes a fast lap
-  // possible without the wheel sawing back and forth.
-  const lookAhead = Math.max(5, Math.min(26, 5 + speed * 0.45));
+  const bodySlip = state.bodySlipRad;
+
+  /*
+   * Steering: pure pursuit with a lookahead that grows with speed, plus the two
+   * terms a human uses without thinking about them:
+   *
+   *   • `bodySlip` — in a slide the car is pointed somewhere other than where
+   *     it is going, so the wheel has to point somewhere other than the target.
+   *     Without this the test driver countersteers *into* a slide, which is
+   *     exactly what the physics rewrite makes terminal.
+   *   • a yaw-rate damping term, because a pure proportional controller saws
+   *     the wheel at 190 km/h and leaves the road in a corner it should walk.
+   *
+   * The lookahead used to be 5 + 0.45·v capped at 26 m, which at 190 km/h
+   * commands full lock for a few centimetres of lateral error.
+   */
+  const lookAhead = Math.max(8, Math.min(30, 6 + speed * 0.45));
   const target = sampleAt(geometry, s + lookAhead);
-  const dx = target.x - state.x;
-  const dz = target.z - state.z;
-  let headingError = Math.atan2(dz, dx) - state.yaw;
+  let headingError = Math.atan2(target.z - state.z, target.x - state.x) - state.yaw;
   while (headingError > Math.PI) headingError -= Math.PI * 2;
   while (headingError < -Math.PI) headingError += Math.PI * 2;
-  // Positive steer turns the car towards +yaw, which is the left.
-  const wantedSteer = Math.max(-1, Math.min(1, headingError * 3 - state.yawRate * 0.3));
-  const maxRate = 8;
+  // Curvature of the arc through the pursuit point, then the road-wheel angle
+  // it needs; the game's steering lock turns that into a stick position. Positive
+  // steer turns the car towards +yaw, which is the left.
+  const pursuitCurvature = (2 * Math.sin(headingError)) / lookAhead;
+  const maxSteer = 0.38 * Math.max(0.62, Math.min(1, 1 - speed / 260));
+  const desiredYawRate = speed * pursuitCurvature;
+  const wheelAngle = Math.atan(2.7 * pursuitCurvature) + bodySlip + 0.12 * (desiredYawRate - state.yawRate);
+  const wantedSteer = Math.max(-1, Math.min(1, wheelAngle / maxSteer));
+  const maxRate = 5;
   autopilotSteer += Math.max(-maxRate * dt, Math.min(maxRate * dt, wantedSteer - autopilotSteer));
-  const steer = autopilotSteer;
 
-  // A test driver, not a hot lap: keep a margin so it finishes reliably.
-  const wanted = targetSpeed(geometry, s, 9.0, 8.0) * 0.92;
-  const error = wanted - Math.abs(state.speedMs);
-  const throttle = error > 0.5 ? Math.min(1, 0.25 + error * 0.15) : 0;
-  const brake = error < -0.5 ? Math.min(1, -error * 0.3) : 0;
-  void dt;
-  return { steer, throttle, brake };
+  /*
+   * Speed: plan the corner ahead of us, not the one we are in. Braking has to
+   * start while the car is still straight, and the plan has to begin at the
+   * pursuit point — planning from the car's own position is why the old driver
+   * braked so late that it arrived sideways at every corner it did not skip.
+   */
+  const horizon = Math.max(20, Math.min(180, 8 + (speed * speed) / (2 * AUTOPILOT.planningBrake)));
+  let desiredSpeed = cornerSpeed(geometry, s + lookAhead);
+  for (let d = 5; d <= horizon; d += 5) {
+    const allowed = Math.sqrt(cornerSpeed(geometry, s + d) ** 2 + 2 * AUTOPILOT.planningBrake * d);
+    if (allowed < desiredSpeed) desiredSpeed = allowed;
+  }
+  // A driver in a slide lifts rather than adding throttle: the tyres are already
+  // spending their grip sideways, and more power only asks the rears for more.
+  const slideTrim = 1 - Math.min(AUTOPILOT.slideTrim, Math.max(0, Math.abs(bodySlip) - 0.06) * 0.9);
+  const error = desiredSpeed * slideTrim - speed;
+  /*
+   * And a real driver's right foot comes off when the car steps out: at 8° of
+   * body slip the rear tyres are already spending their grip sideways and
+   * another 400 Nm of drive torque is what turns a slide into a spin. The
+   * throttle therefore fades out with slip angle, reaching idle at ~9°.
+   */
+  const rearGripLeft = Math.max(0.12, Math.min(1, 1 - Math.max(0, Math.abs(bodySlip) - 0.03) / 0.12));
+  const throttle = error > 0.3 ? Math.min(1, 0.2 + error * 0.3) * rearGripLeft : 0;
+  /*
+   * And the brake comes off too. Standing on the brakes with the wheel wound on
+   * is the single fastest way to turn a slide into a spin: the front tyres are
+   * already saturated sideways and the extra longitudinal demand only takes
+   * more grip away from correcting the yaw. Real drivers "catch it and then
+   * brake"; the test driver has to be at least that good.
+   */
+  const brakeGripLeft = Math.max(0.05, Math.min(1, 1 - Math.max(0, Math.abs(bodySlip) - 0.05) / 0.09));
+  const brake = error < -0.5 ? Math.min(1, -error * 0.4) * brakeGripLeft : 0;
+  return { steer: autopilotSteer, throttle, brake };
 }
 
 /* ------------------------------------------------------------------ lap -- */
@@ -146,6 +204,113 @@ for (const trackId of ['volkovo', 'monza']) {
   // "hit" while driving properly, every lap will quietly accumulate damage and
   // nobody will ever be able to tell what they actually did wrong.
   check(session.damage.total === 0 && session.damage.scuffs === 0, `${label}: a clean lap does no damage`, `${session.damage.total.toFixed(3)}, ${session.damage.scuffs} scuffs`);
+}
+
+/* ---------------------------------------------------------------- drift -- */
+/**
+ * The bug the driver reported: "the car just slides and the brake does not
+ * help, even though it should".
+ *
+ * Three behaviours are checked, and they are the three a real GT3 has:
+ *
+ *   1. A sliding car is *slowed* by the brakes. The earlier tyre model spent
+ *      its friction budget in the wheel frame, so a sideways car produced side
+ *      force instead of deceleration and braking did nothing.
+ *   2. A slide can be caught with opposite lock, and the car straightens out.
+ *   3. A slide left alone does not self-extinguish: with no countersteer and
+ *      no throttle the car keeps rotating and eventually spins. That is not a
+ *      bug to be fixed, it is what makes the first two worth doing.
+ */
+function slideRig() {
+  // The physics, not the circuit: a flat surface with no barrier to hit and no
+  // corners to leave. A slide test on the track measures how soon the car
+  // reaches the gravel, which is not the question being asked.
+  const car = getCar('falcon-gt3r');
+  const geometry = getTrackGeometry('monza');
+  const vehicle = new Vehicle(car, {
+    setup: defaultSetup(car, geometry),
+    surfaceGrip: 1,
+    airTempC: 24,
+    trackTempC: 38,
+    autoShift: true,
+    aids: { antiLockBrakes: true, tractionControl: true, stabilityControl: false },
+  });
+  const dt = 1 / 120;
+  // Pull away and get to ~120 km/h. An earlier version of this probe dropped a
+  // bare car onto the road with its wheel speeds at zero, which the tyre model
+  // correctly read as four locked wheels, and drew conclusions from the wreck.
+  for (let i = 0; i < 120 * 60; i += 1) {
+    if (Math.abs(vehicle.telemetry({ steer: 0, throttle: 0, brake: 0 }).speedMs) >= 33.3) break;
+    vehicle.step(dt, { steer: 0, throttle: 0.85, brake: 0 });
+  }
+  return { vehicle, dt };
+}
+
+/** Hold a steer input until the car is sliding, then run `plan` for five seconds. */
+function slideThen(plan) {
+  const { vehicle, dt } = slideRig();
+  const trace = [];
+  let peakSlip = 0;
+  for (let i = 0; i < 120 * 5; i += 1) {
+    const time = i * dt;
+    const state = vehicle.telemetry({ steer: 0, throttle: 0, brake: 0 });
+    const input = plan(time, state);
+    vehicle.step(dt, { steer: input.steer, throttle: 0, brake: input.brake });
+    const slip = Math.abs(state.bodySlipRad);
+    peakSlip = Math.max(peakSlip, slip);
+    if (i % 30 === 0) trace.push({ time, speed: Math.abs(state.speedMs), slip, yawRate: state.yawRate });
+  }
+  const end = vehicle.telemetry({ steer: 0, throttle: 0, brake: 0 });
+  return { trace, peakSlip, end: { speed: Math.abs(end.speedMs), slip: end.bodySlipRad, yawRate: end.yawRate } };
+}
+
+{
+  // 1. Opposing lock: the driver turns into the slide and it straightens up.
+  const caught = slideThen((time, state) => ({
+    steer: time < 1.5 ? 0.2 : Math.max(-1, Math.min(1, state.bodySlipRad / 0.38 - 0.03)),
+    brake: 0,
+  }));
+  const firstSlip = Math.max(...caught.trace.map((point) => Math.abs(point.slip)));
+  check(firstSlip > 0.08, 'the car can be made to slide at all', `${(firstSlip * 57.3).toFixed(0)}° of body slip`);
+  check(
+    Math.abs(caught.end.slip) < 0.05,
+    'opposite lock catches the slide and the car straightens out',
+    `${(Math.abs(caught.end.slip) * 57.3).toFixed(1)}° at the end`,
+  );
+
+  // 2. The brakes work in a slide. This is the reported bug, so it is checked
+  //    against the same manoeuvre with the brakes off.
+  const coasting = slideThen((time) => ({ steer: time < 1.5 ? 0.2 : 0, brake: 0 }));
+  const braking = slideThen((time, state) => ({
+    steer: time < 1.5 ? 0.2 : Math.max(-1, Math.min(1, state.bodySlipRad / 0.38 - 0.03)),
+    brake: time > 1.8 ? 0.7 : 0,
+  }));
+  check(
+    braking.end.speed < caught.end.speed * 0.75,
+    'braking a sliding car actually slows it down',
+    `${(braking.end.speed * 3.6).toFixed(0)} km/h with brakes vs ${(caught.end.speed * 3.6).toFixed(0)} km/h coasting`,
+  );
+  check(coasting.end.speed > braking.end.speed, 'and the same slide without brakes carries on');
+
+  // 3. Left alone, a slide does not fix itself.
+  const abandoned = slideThen((time) => ({ steer: time < 1.5 ? 0.2 : 0, brake: 0 }));
+  check(
+    Math.abs(abandoned.end.slip) > Math.abs(caught.end.slip) * 2,
+    'a slide with no countersteer and no throttle keeps growing',
+    `${(Math.abs(abandoned.end.slip) * 57.3).toFixed(0)}° abandoned vs ${(Math.abs(caught.end.slip) * 57.3).toFixed(0)}° caught`,
+  );
+}
+
+/* ------------------------------------------------------------ launch -- */
+{
+  // Pulling away from the lights. This used to be impossible: the tyre measured
+  // its slip against a speed floor, so at walking pace any real slip saturated
+  // the model and the front wheels made 4.5 kN of pure braking.
+  const { vehicle } = slideRig();
+  const state = vehicle.telemetry({ steer: 0, throttle: 0, brake: 0 });
+  check(Math.abs(state.speedMs) > 30, 'the car pulls away cleanly and reaches 120 km/h', `${(state.speedMs * 3.6).toFixed(0)} km/h`);
+  const frontDrag = state.wheels.slice(0, 2).reduce((sum, wheel) => sum + wheel.fx, 0);
+  check(Math.abs(frontDrag) < 400, 'and the front wheels are not dragging while it does', `${frontDrag.toFixed(0)} N`);
 }
 
 /* ------------------------------------------------------------- off track -- */

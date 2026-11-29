@@ -33,6 +33,7 @@
     "../src/game/driveSession.ts",
     "../src/render/trackMesh.ts",
     "../src/render/chaseCamera.ts",
+    "../src/render/tyreSmoke.ts",
     "../src/render/trackDressing.ts",
     "../src/audio/engineAudio.ts"
   ]

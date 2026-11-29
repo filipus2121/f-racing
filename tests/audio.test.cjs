@@ -239,10 +239,19 @@ const cruise = (over = {}) => ({
   const quiet = rig.squealLevel;
   check(quiet < 0.12, 'a grippy straight line barely squeals', quiet.toFixed(3));
 
-  // Two degrees of slip plus a full lock: the tyre is being dragged sideways.
-  for (let i = 0; i < 40; i += 1) rig.update(cruise({ slipRatio: 1.6, steer: 1, speedMs: 42 }), 1 / 60);
+  // A tyre with 9 m/s of contact-patch slide at operating temperature: the
+  // state a slick is in halfway through a drift, or with the fronts locked from
+  // 150 km/h. The squeal is driven by the patch, not by the steering wheel.
+  for (let i = 0; i < 40; i += 1) rig.update(cruise({ patchSlipMs: 9, treadTempC: 105, steer: 1, speedMs: 42 }), 1 / 60);
   const loud = rig.squealLevel;
   check(loud > 0.75, 'a sliding tyre screams', loud.toFixed(3));
+
+  // A cold tyre being dragged the same amount screams less: rubber that has not
+  // come up to temperature scuffs and graunches instead of howling.
+  for (let i = 0; i < 40; i += 1) rig.update(cruise({ patchSlipMs: 9, treadTempC: 20, steer: 1, speedMs: 42 }), 1 / 60);
+  const coldScream = rig.squealLevel;
+  check(coldScream < loud * 0.8, 'and a cold tyre howls less than a hot one', `${coldScream.toFixed(2)} vs ${loud.toFixed(2)}`);
+  for (let i = 0; i < 40; i += 1) rig.update(cruise({ patchSlipMs: 9, treadTempC: 105, steer: 1, speedMs: 42 }), 1 / 60);
 
   // Narrow band = a high-Q bandpass fed by a noise bed. Percussive impacts also
   // use bandpasses, but only the squeal bands are tuned and swept per frame.
@@ -267,9 +276,9 @@ const cruise = (over = {}) => ({
 {
   const ctx = new StubContext();
   const rig = new EngineAudio(ctx, 0);
-  for (let i = 0; i < 40; i += 1) rig.update(cruise({ offTrack: true, lateralM: 14, slipRatio: 1.2, steer: 0.8 }), 1 / 60);
+  for (let i = 0; i < 40; i += 1) rig.update(cruise({ offTrack: true, lateralM: 14, patchSlipMs: 7, treadTempC: 100, slipRatio: 1.2, steer: 0.8 }), 1 / 60);
   const gravelSqueal = rig.squealLevel;
-  for (let i = 0; i < 40; i += 1) rig.update(cruise({ slipRatio: 1.2, steer: 0.8 }), 1 / 60);
+  for (let i = 0; i < 40; i += 1) rig.update(cruise({ patchSlipMs: 7, treadTempC: 100, slipRatio: 1.2, steer: 0.8 }), 1 / 60);
   const asphaltSqueal = rig.squealLevel;
   check(gravelSqueal < asphaltSqueal * 0.4, 'gravel grinds instead of squealing', `${gravelSqueal.toFixed(2)} vs ${asphaltSqueal.toFixed(2)}`);
 
