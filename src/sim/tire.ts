@@ -44,8 +44,10 @@ export interface TyreState {
   slipRatio: number;
   /** Force actually produced last step, N. */
   forceN: number;
-  /** Sliding velocity at the contact patch, m/s (for sound and smoke later). */
+  /** Sliding velocity at the contact patch, m/s (for sound and smoke). */
   slideSpeedMs: number;
+  /** Loaded radius used for the patch slip, metres. */
+  loadedRadiusM: number;
   /** True while the tyre is beyond the friction peak. */
   sliding: boolean;
 }
@@ -180,12 +182,32 @@ export class Tyre {
       slipRatio: 0,
       forceN: 0,
       slideSpeedMs: 0,
+      loadedRadiusM: this.geometry.radiusM,
       sliding: false,
     };
     this.thermalMassFactor = options.spec.thermalMass;
   }
 
   private readonly thermalMassFactor: number;
+
+  /**
+   * Contact-patch slip speed, low-passed.
+   *
+   * A tyre carcass is not rigid: the tread takes a distance to deflect, so the
+   * force it makes lags the geometric slip by roughly the relaxation length
+   * (0.4–0.9 m for a slick) divided by the rolling speed. Solving the slip
+   * loop without it is a stiff feedback loop — the wheel bearings' drag spins
+   * the wheel down a few percent, the tyre instantly reports 4 kN of braking,
+   * which spins it down further, and a car that should pull away from the
+   * lights locks its front wheels at walking pace. That is not "hardcore
+   * realism", it is an unphysical instant response.
+   *
+   * Filtering the *patch* slip rather than the force keeps the combined-slip
+   * direction exact (it is the same direction, just a fraction of a second
+   * late, which is what actually happens).
+   */
+  private relaxedPatchX = 0;
+  private relaxedPatchY = 0;
 
   /** Effective friction coefficient for the current thermal/wear state. */
   frictionCoefficient(loadN: number, surfaceGrip = 1): number {
@@ -227,6 +249,10 @@ export class Tyre {
     surfaceGrip?: number;
     trackTempC?: number;
     ambientWindMs?: number;
+    /** Wheel angular speed, rad/s. Supplying it switches on patch-space slip. */
+    wheelOmegaRad?: number;
+    /** Loaded radius, metres. */
+    radiusM?: number;
   }): TyreOutput {
     const s = this.state;
     const dt = options.dt;
@@ -246,92 +272,174 @@ export class Tyre {
     const effectiveSlipAngle = options.slipAngleRad;
 
     /*
-     * Combined slip.
+     * Combined slip, done in *contact-patch* space.
      *
      * The contact patch has one friction budget and spends it in two
-     * directions. The naive "project one force magnitude along the slip vector"
-     * is a friction circle in *slip* space, and it punishes lateral grip far too
-     * hard: at 50 % wheelspin it leaves the tyre with 5 % of its cornering
-     * stiffness, so every car under power simply spins. Real combined-slip data
-     * (and Pacejka's own formulation) instead weights each direction's force by
-     * how much of the *other* slip is being used:
+     * directions. The previous version spent it in the wheel's own frame — κ
+     * from the wheel's rotation, α from the sideways speed — and that is wrong
+     * exactly when it matters, in a big slide:
      *
-     *   Fx = Fx0(κ) · Gxα(α)      Fy = Fy0(α) · Gyκ(κ)
+     *   • A car sideways at 90° has almost no forward speed at the wheel, so the
+     *     slip-ratio denominator (floored at 3 m/s) turned the locked-wheel
+     *     speed difference into κ ≈ 3.4. The tyre then believed it was doing
+     *     full wheelspin while sliding, and the "friction opposes the slide
+     *     vector" blend — whose vector was in *wheel* space — pointed the force
+     *     along the *axle*, not along the direction the car was travelling. The
+     *     brakes produced side force instead of deceleration: the car slid for
+     *     ever and braking did nothing. That is the bug the driver reported.
      *
-     * with cosine weights that fall gently. At peak slip angle the longitudinal
-     * force loses ~16 %; at 50 % wheelspin the lateral force keeps ~65 %.
+     * So the friction budget is spent in the patch, where the rubber actually
+     * touches the road:
+     *
+     *   σx, σy  sliding velocity at the patch, tyre frame (x = wheel forward)
+     *   αeff    = atan2(σy, |σx|)     the direction the rubber is being dragged
+     *   s       = |σ| / v_ref         how much of the grip it is using
+     *
+     * and the force is F = μN · f(s) in the direction of −σ. That is plain
+     * sliding friction, and it is what makes a sideways car stop when the
+     * driver stands on the brakes.
      */
-    const kappa = clamp(options.slipRatio, -2, 2);
-    const alphaTan = Math.tan(clamp(effectiveSlipAngle, -0.9, 0.9));
-    const peakLong = Math.max(this.compound.peakSlipRatio, 0.02);
-    const peakLat = Math.max(Math.tan((this.spec.peakSlipAngleDeg * Math.PI) / 180), 0.02);
-    const normLong = kappa / peakLong;
-    const normLat = alphaTan / peakLat;
-    const normalisedSlip = Math.hypot(normLong, normLat);
+
+    // --- contact-patch slip velocity --------------------------------------
+    const omega = options.wheelOmegaRad;
+    const radius = options.radiusM ?? this.geometry.radiusM;
+    const wheelspin = omega !== undefined && radius > 0 ? omega * radius - options.wheelSpeedMs : 0;
 
     const mu = this.frictionCoefficient(loadN, surfaceGrip);
-    // Past the peak the force decays slowly rather than collapsing: a tyre at
-    // 50 % slip still makes ~90 % of its peak longitudinal force, and only at
-    // 150 %+ does it settle on ~75 %. Falling to 74 % immediately after the peak
-    // made a spinning wheel feel like a locked one and killed traction.
+    // Camber thrust pushes the tyre towards the side the top leans to. It is a
+    // separate force, not an extra slip angle: folding it into the slip made a
+    // 3° camber worth 3 kN per wheel, which is not a camber effect, it is a
+    // second steering rack. Real camber stiffness is a few percent of the
+    // vertical load per degree. Added *before* the friction budget, so a wheel
+    // with camber has that much less grip for everything else — it cannot be
+    // free side force, or leaning the wheels would be a handling cheat.
+    const camberForce = loadN * CAMBER_STIFFNESS * Math.sin(camber);
+    // Past the peak the force decays slowly rather than collapsing.
     const plateauFor = (norm: number): number => 1 - 0.25 * clamp((Math.abs(norm) - 1) / 15, 0, 1);
-    const shapeFor = (norm: number, kind: 'lat' | 'long'): number => {
-      const shape = magicFormula(Math.min(Math.abs(norm), 6), 1, kind);
-      const decayed = Math.abs(norm) > 1 ? Math.max(shape, plateauFor(norm)) : shape;
-      return Math.sign(norm) * decayed;
-    };
 
-    const fx0 = mu * 0.98 * loadN * shapeFor(normLong, 'long');
-    const fy0 = mu * loadN * shapeFor(normLat, 'lat');
-    const gxa = Math.cos(1.5 * Math.atan(0.4 * Math.abs(normLat)));
-    const gyk = Math.cos(1.1 * Math.atan(0.35 * Math.abs(normLong)));
+    // With no wheel speed supplied (pure tyre-model tests) fall back to the
+    // classic κ/α formulation, which is the same thing at small slip.
+    let fx: number;
+    let fy: number;
+    let normalisedSlip: number;
+    const peakLong = Math.max(this.compound.peakSlipRatio, 0.02);
+    const peakLatTan = Math.max(Math.tan((this.spec.peakSlipAngleDeg * Math.PI) / 180), 0.02);
 
-    let fx = fx0 * gxa;
-    let fy = fy0 * gyk;
-
-    // The ellipse is still the outer boundary: the sum of both directions can
-    // never exceed what the tyre can put down.
-    const limit = mu * loadN;
-    const magnitude = Math.hypot(fx, fy);
-    if (magnitude > limit && magnitude > 1e-6) {
-      const scale = limit / magnitude;
-      fx *= scale;
-      fy *= scale;
-    }
-
-    /*
-     * Sliding friction has no memory of which way the wheel is pointing.
-     *
-     * The weighting above is right near the peak, but it fails badly past it:
-     * a locked wheel sliding sideways still produced force almost entirely
-     * along its own axis, so a spun car would slide across the circuit for
-     * seconds barely slowing down — brakes or not. Real rubber in gross sliding
-     * opposes the *slip velocity* vector, wherever that points.
-     *
-     * So past the peak the direction is blended towards the slip vector, which
-     * is what the similarity method does. At the limit of a big slide this is a
-     * pure "friction opposite the slide", and the car stops like it should.
-     */
-    const slipVectorX = kappa;
-    const slipVectorY = alphaTan;
-    const slipVectorLength = Math.hypot(slipVectorX, slipVectorY);
-    if (slipVectorLength > 1e-6) {
-      // Only gross sliding (well past the peak in both directions) is treated
-      // as pure friction. Near the peak the weighted model is the better one.
-      const overshoot = clamp((normalisedSlip - 2) / 3, 0, 1);
-      if (overshoot > 0) {
-        const plateau = plateauFor(normalisedSlip);
-        const slideFx = (limit * plateau * slipVectorX) / slipVectorLength;
-        const slideFy = (limit * plateau * slipVectorY) / slipVectorLength;
-        fx = fx * (1 - overshoot) + slideFx * overshoot;
-        fy = fy * (1 - overshoot) + slideFy * overshoot;
+    if (omega === undefined) {
+      const kappa = clamp(options.slipRatio, -2, 2);
+      const alphaTan = Math.tan(clamp(effectiveSlipAngle, -0.9, 0.9));
+      const peakLong = Math.max(this.compound.peakSlipRatio, 0.02);
+      const peakLat = Math.max(Math.tan((this.spec.peakSlipAngleDeg * Math.PI) / 180), 0.02);
+      normalisedSlip = Math.hypot(kappa / peakLong, alphaTan / peakLat);
+      const shapeFor = (norm: number, kind: 'lat' | 'long'): number => {
+        const shape = magicFormula(Math.min(Math.abs(norm), 6), 1, kind);
+        const decayed = Math.abs(norm) > 1 ? Math.max(shape, plateauFor(norm)) : shape;
+        return Math.sign(norm) * decayed;
+      };
+      const gxa = Math.cos(1.5 * Math.atan(0.4 * Math.abs(alphaTan / peakLat)));
+      const gyk = Math.cos(1.1 * Math.atan(0.35 * Math.abs(kappa / peakLong)));
+      fx = mu * 0.98 * loadN * shapeFor(kappa / peakLong, 'long') * gxa;
+      fy = mu * loadN * shapeFor(alphaTan / peakLat, 'lat') * gyk;
+      fy += camberForce;
+      const limit = mu * loadN;
+      const magnitude = Math.hypot(fx, fy);
+      if (magnitude > limit && magnitude > 1e-6) {
+        fx *= limit / magnitude;
+        fy *= limit / magnitude;
       }
-    }
+    } else {
+      /*
+       * Sliding velocity of the rubber at the contact patch, in the ground
+       * frame, expressed in the wheel's axes.
+       *
+       *   patchX = v − ωr      positive when the patch is dragged forward
+       *                        (locked wheel), negative under wheelspin
+       *   patchY = v_lat       the sideways slide
+       *
+       * The vehicle reports α = −atan2(v_lat, |v_long|), so v_lat = −v·tan α.
+       * Both signs matter: friction must oppose the patch, and getting either
+       * one wrong turns the brake into an accelerator or the slide into a
+       * self-sustaining spin. Both of those bugs were in this file.
+       */
+      const forwardSpeed = Math.abs(options.wheelSpeedMs);
+      const targetPatchX = -wheelspin;
+      const targetPatchY = -forwardSpeed * Math.tan(clamp(effectiveSlipAngle, -1.45, 1.45));
 
-    // Camber thrust: side force towards the lean, on top of the slip forces.
-    // Callers pass a signed angle per wheel (left and right must lean in
-    // opposite lateral directions or the car drives itself sideways).
-    fy += loadN * CAMBER_STIFFNESS * Math.sin(camber);
+      /*
+       * Tyre relaxation: the patch takes a distance to be dragged into shape.
+       *   L = 0.55 m (relaxation length), time constant τ = L / v,
+       *   clamped so a stationary car still settles in finite time.
+       * At 10 m/s that is 55 ms — less than a tooth of the 480 Hz wheel step —
+       * but at 1 m/s it is 0.55 s, and that is exactly the regime where the
+       * un-lagged loop went unstable.
+       */
+      const relaxTau = clamp(0.55 / Math.max(forwardSpeed, 1.5), 0.012, 0.45);
+      const relaxAlpha = clamp(dt / relaxTau, 0, 1);
+      this.relaxedPatchX += (targetPatchX - this.relaxedPatchX) * relaxAlpha;
+      this.relaxedPatchY += (targetPatchY - this.relaxedPatchY) * relaxAlpha;
+      const patchX = this.relaxedPatchX;
+      const patchY = this.relaxedPatchY;
+      const patchSpeed = Math.hypot(patchX, patchY);
+
+      /*
+       * How hard the tyre is working, as a fraction of its peak, is measured on
+       * the *dimensionless* slips (κ and tan α), not on the raw patch speed.
+       *
+       * The first version divided the patch speed by `peakSlip · travelSpeed`
+       * with `travelSpeed` floored at 2.2 m/s, and the floor was a bug: at a
+       * walking pace (v = 1.25 m/s) the patch only has to slide 0.28 m/s to
+       * look like a 10 % slip, but the floor made it look like a 1 % slip —
+       * except that the numerator had no floor, so any real slip at all was
+       * instantly saturated. Pulling away from the lights therefore locked the
+       * front wheels into full braking (4.5 kN of drag at 4 km/h) and the car
+       * could not get off the line. Measuring the *slips* removes the speed
+       * dependence completely; the patch speed is only used for the direction
+       * of the force, which is exactly what the patch is for.
+       */
+      const slipReference = Math.max(forwardSpeed, 0.5);
+      const kappa = patchX / slipReference;
+      const alphaTan = patchY / slipReference;
+      const shareLong = kappa === 0 && alphaTan === 0 ? 0 : Math.abs(kappa) / Math.hypot(kappa, alphaTan);
+      const shareLat = 1 - shareLong;
+      normalisedSlip = Math.hypot(kappa / peakLong, alphaTan / peakLatTan);
+
+      /*
+       * The magnitude is the Magic Formula on the combined slip, blended by
+       * how much of the budget each axis is spending. Past the peak it settles
+       * on the sliding plateau (0.85 of peak μ) instead of collapsing: a slick
+       * at 30° of slip still makes about 0.86 of its peak side force, and that
+       * is what lets a driver catch a slide instead of being a passenger.
+       */
+      const shapeAt = (value: number, kind: 'lat' | 'long'): number =>
+        magicFormula(Math.min(value, 6), 1, kind);
+      const grip =
+        normalisedSlip <= 1
+          ? shareLong * shapeAt(normalisedSlip, 'long') + shareLat * shapeAt(normalisedSlip, 'lat')
+          : 0.85 + 0.15 * Math.exp(-(normalisedSlip - 1) * 0.6);
+
+      if (patchSpeed > 1e-4) {
+        // Force opposes the patch. This is the whole point: in a sideways slide
+        // the force points backwards along the car's travel, so the brakes
+        // decelerate it instead of pushing it sideways.
+        fx = -mu * loadN * grip * (patchX / patchSpeed);
+        fy = -mu * loadN * grip * (patchY / patchSpeed);
+      } else {
+        fx = 0;
+        fy = 0;
+      }
+
+      fy += camberForce;
+      const limit = mu * loadN;
+      const magnitude = Math.hypot(fx, fy);
+      if (magnitude > limit && magnitude > 1e-6) {
+        fx *= limit / magnitude;
+        fy *= limit / magnitude;
+      }
+
+      // The old code carried a little extra longitudinal loss (carcass), keep
+      // it so absolute braking numbers do not shift.
+      fx *= 0.98;
+    }
 
     // Longitudinal force carries a touch more carcass loss than lateral.
     fx *= 0.98;
@@ -341,11 +449,15 @@ export class Tyre {
     // Sliding speed at the contact patch. Clamped: a spinning wheel at 300 km/h
     // is not a 300 m/s sliding patch, and unclamped values turn the thermal
     // model into a blowtorch.
+    // Patch slip speed: what the rubber is actually being dragged across the
+    // road at. It is the number the smoke and the smoke's heat come from.
     const travel = Math.min(Math.abs(options.wheelSpeedMs), 80);
-    s.slideSpeedMs = Math.min(
-      travel * Math.abs(Math.sin(effectiveSlipAngle)) + travel * Math.min(Math.abs(options.slipRatio), 1.5),
-      60,
-    );
+    const patchSlip =
+      omega === undefined
+        ? travel * Math.abs(Math.sin(effectiveSlipAngle)) + travel * Math.min(Math.abs(options.slipRatio), 1.5)
+        : Math.hypot(omega * radius - options.wheelSpeedMs, travel * Math.tan(clamp(effectiveSlipAngle, -1.45, 1.45)));
+    s.slideSpeedMs = Math.min(patchSlip, 60);
+    s.loadedRadiusM = radius;
 
     // --- thermal model -----------------------------------------------------
     // Heat comes from sliding power at the contact patch; the tread is a thin

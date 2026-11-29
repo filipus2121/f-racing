@@ -1580,6 +1580,29 @@ body.is-driving { overflow: hidden; }
 
 .drive-tyre-wear-fill { height: 100%; width: 100%; background: var(--ok); transition: width 0.3s linear; }
 
+/*
+ * Smoke. The bar is fed by the same 0…1 the plume in the 3D view is drawn
+ * from, so a tyre that is visibly smoking is visibly smoking here too.
+ * Grey and slightly luminous rather than red: smoke is not damage, it is the
+ * tyre telling you it is being cooked.
+ */
+.drive-tyre-smoke {
+  grid-column: 1 / -1;
+  height: 3px;
+  background: rgba(255, 255, 255, 0.06);
+  overflow: hidden;
+}
+
+.drive-tyre-smoke-fill {
+  height: 100%;
+  width: 0;
+  background: linear-gradient(90deg, rgba(220, 225, 232, 0.55), rgba(245, 248, 252, 0.95));
+  box-shadow: 0 0 6px rgba(230, 236, 245, 0.5);
+  transition: width 0.12s linear;
+}
+
+.drive-tyre.is-smoking .drive-tyre-label { color: #e6ecf5; text-shadow: 0 0 8px rgba(230, 236, 245, 0.55); }
+
 /* --- central cluster ------------------------------------------------------ */
 
 .drive-cluster { display: flex; flex-direction: column; align-items: center; gap: 8px; min-width: 320px; }

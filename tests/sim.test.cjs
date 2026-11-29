@@ -273,6 +273,58 @@ const clean = (over = {}) =>
   check(before.length > 0, 'boards sit ahead of the corner, never behind it');
 }
 
+/* ------------------------------------------------------- tyre smoke -- */
+{
+  const { smokeFrom, smokeSources, smokeLevel, smokeLifeS, smokeOrigin } = require(path.join(OUT, 'render', 'tyreSmoke.js'));
+
+  const rolling = {
+    slideSpeedMs: 0.4, surfaceTempC: 92, loadN: 4200, forceN: 900,
+    sliding: false, locked: false, spinning: false,
+  };
+  const asphalt = { surface: 'asphalt', trackTempC: 38 };
+
+  check(smokeFrom(rolling, asphalt).intensity < 0.02, 'a rolling tyre makes no smoke, however fast the car is going');
+
+  const hotSlide = { ...rolling, slideSpeedMs: 12, surfaceTempC: 190, sliding: true };
+  const hot = smokeFrom({ ...hotSlide, surfaceTempC: 165 }, asphalt);
+  check(hot.intensity > 0.5, 'a hot tyre being dragged smokes hard', hot.intensity.toFixed(2));
+
+  const coldSlide = { ...hotSlide, surfaceTempC: 45 };
+  check(
+    smokeFrom(coldSlide, asphalt).intensity < 0.05,
+    'the same slide on a cold tyre does not smoke — it is a thermal effect, not a speed effect',
+    smokeFrom(coldSlide, asphalt).intensity.toFixed(2),
+  );
+
+  const unloaded = { ...hotSlide, loadN: 60 };
+  check(smokeFrom(unloaded, asphalt).intensity < 0.02, 'a wheel with no load cannot smoke — there is no rubber on the road');
+
+  const locked = smokeFrom({ ...hotSlide, locked: true }, asphalt);
+  const drifting = smokeFrom(hotSlide, asphalt);
+  check(locked.darkness > drifting.darkness, 'a locked tyre smokes blacker than one that is merely sliding', `${locked.darkness.toFixed(2)} vs ${drifting.darkness.toFixed(2)}`);
+
+  const gravel = smokeFrom({ ...hotSlide, slideSpeedMs: 4 }, { surface: 'gravel', trackTempC: 38 });
+  check(gravel.kind === 'dust', 'off the asphalt it is dust, not rubber smoke');
+  check(gravel.intensity < hot.intensity, 'and there is less of it than a slick on asphalt');
+
+  const sources = smokeSources([rolling, hotSlide, locked, coldSlide], asphalt);
+  check(sources.length === 4 && sources[3].wheel === 3, 'every wheel gets its own source, indexed for placement');
+  check(smokeLevel(sources) > 0 && smokeLevel(sources) <= 1, 'the combined level is a 0…1 number the HUD and the audio can share', smokeLevel(sources).toFixed(2));
+
+  // Life: smoke is torn apart by airflow, so a fast car leaves a short trail.
+  check(smokeLifeS(70, 38) < smokeLifeS(10, 38), 'a fast car tears its smoke apart sooner');
+  check(smokeLifeS(0, 38) > 1, 'a stationary car leaves smoke hanging', `${smokeLifeS(0, 38).toFixed(1)} s`);
+
+  const origin = smokeOrigin(2, 2.7, 0.54, 1.68, 0.34);
+  check(origin.x < 0 && origin.y < 0.2 && origin.z > 0, 'a rear-left puff starts behind the hub, near the road, on the left');
+
+  // The coupling that matters: smoke must grow monotonically with both slip and heat.
+  const rising = [100, 115, 130, 145, 160, 175].map((t) => smokeFrom({ ...hotSlide, surfaceTempC: t }, asphalt).intensity);
+  check(rising.every((value, index) => index === 0 || value >= rising[index - 1]), 'hotter rubber smokes more, never less', rising.map((v) => v.toFixed(2)).join(' → '));
+  const dragging = [3, 6, 10, 14].map((v) => smokeFrom({ ...hotSlide, surfaceTempC: 165, slideSpeedMs: v }, asphalt).intensity);
+  check(dragging.every((value, index) => index === 0 || value >= dragging[index - 1]), 'faster slides smoke more, never less', dragging.map((v) => v.toFixed(2)).join(' → '));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exitCode = fail ? 1 : 0;
 

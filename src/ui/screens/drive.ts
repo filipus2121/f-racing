@@ -6,6 +6,7 @@ import { getWeather } from '../../data/weather';
 import { DriveSession } from '../../game/driveSession';
 import { nextCorner } from '../../core/track';
 import { DriveScene } from '../../render/driveScene';
+import { smokeSources, type SmokeSource } from '../../render/tyreSmoke';
 import { InputManager, type DriveInput } from '../../input/inputManager';
 import { h, trackMap } from '../dom';
 import { engineAudio, type DrivingAudioState, type TyreSurface } from '../../audio/engineAudio';
@@ -158,6 +159,10 @@ export function openDriveMode(options: DriveModeOptions): void {
       h('span', { class: 'drive-tyre-temp', text: '—' }),
       h('span', { class: 'drive-tyre-press', text: '—' }),
       h('div', { class: 'drive-tyre-wear' }, [h('div', { class: 'drive-tyre-wear-fill' })]),
+      // How hard the tyre is actually being abused right now. It is the same
+      // number the smoke in the 3D view is drawn from, so the panel and the
+      // plume can never tell the player two different stories.
+      h('div', { class: 'drive-tyre-smoke' }, [h('div', { class: 'drive-tyre-smoke-fill' })]),
     ]),
   );
 
@@ -430,6 +435,27 @@ export function openDriveMode(options: DriveModeOptions): void {
     input.setForceFeedback(state.feedback);
     input.flush(dt);
 
+    // What the tyres are actually rolling on. The smoke needs it — asphalt
+    // burns, gravel and grass only raise dust — and so does the audio.
+    const halfWidth = geometry.spec.widthM / 2;
+    const lateral = state.timing.lateralM;
+    const surface: TyreSurface = state.timing.offTrack
+      ? Math.abs(lateral) > halfWidth + 8 ? 'grass' : 'gravel'
+      : Math.abs(lateral) > halfWidth - 1.2 ? 'kerb' : 'asphalt';
+    const smokeSurface = surface === 'asphalt' ? 'asphalt' : surface === 'kerb' ? 'kerb' : surface === 'grass' ? 'grass' : 'gravel';
+    const carSmoke = smokeSources(
+      state.telemetry.wheels.map((wheel) => ({
+        slideSpeedMs: wheel.slideSpeedMs,
+        surfaceTempC: wheel.surfaceTempC,
+        loadN: wheel.loadN,
+        forceN: Math.hypot(wheel.fx, wheel.fy),
+        sliding: wheel.spinning || wheel.locked || Math.abs(wheel.slipAngleRad) > 0.12,
+        locked: wheel.locked,
+        spinning: wheel.spinning,
+      })),
+      { surface: smokeSurface, trackTempC: weather.trackTempC },
+    );
+
     scene?.render(
       {
         x: state.telemetry.x,
@@ -444,6 +470,8 @@ export function openDriveMode(options: DriveModeOptions): void {
           angularSpeedRad: wheel.angularSpeedRad,
           radiusM: wheel.radiusM,
         })),
+        smoke: carSmoke,
+        trackTempC: weather.trackTempC,
         gear: state.telemetry.gear,
         rpm: state.telemetry.rpm,
         damage: state.damage,
@@ -452,22 +480,21 @@ export function openDriveMode(options: DriveModeOptions): void {
       dt,
     );
 
-    // Audio gets the same numbers the dashboard does. Slip is averaged over the
-    // four wheels; the fronts howl first in a real car, but a single bus is
-    // enough to tell the player the tyre is gone.
-    const halfWidth = geometry.spec.widthM / 2;
-    const lateral = state.timing.lateralM;
-    const slip = state.telemetry.wheels.reduce((sum, wheel) => sum + Math.abs(wheel.slipRatio), 0) / 4;
-    const surface: TyreSurface = state.timing.offTrack
-      ? Math.abs(lateral) > halfWidth + 8 ? 'grass' : 'gravel'
-      : Math.abs(lateral) > halfWidth - 1.2 ? 'kerb' : 'asphalt';
+    // Audio gets the same numbers the dashboard does, and now the tyre squeal
+    // is driven by the contact patch — the sliding speed and the tread
+    // temperature — instead of by the steering wheel. Slip ratio alone said
+    // nothing about a car that is sideways with its wheels still turning.
+    const worstSlideMs = state.telemetry.wheels.reduce((worst, wheel) => Math.max(worst, wheel.slideSpeedMs), 0);
+    const worstTempC = state.telemetry.wheels.reduce((worst, wheel) => Math.max(worst, wheel.surfaceTempC), 0);
     const audioState: DrivingAudioState = {
       rpm: state.telemetry.rpm,
       throttle: driveInput.throttle,
       brake: driveInput.brake,
       speedMs: state.telemetry.speedMs,
       gear: state.telemetry.gear,
-      slipRatio: slip,
+      slipRatio: state.telemetry.wheels.reduce((sum, wheel) => sum + Math.abs(wheel.slipRatio), 0) / 4,
+      patchSlipMs: worstSlideMs,
+      treadTempC: worstTempC,
       steer: driveInput.steer,
       lateralM: lateral,
       halfWidthM: halfWidth,
@@ -478,7 +505,7 @@ export function openDriveMode(options: DriveModeOptions): void {
     };
     engineAudio.update(audioState, dt);
 
-    updateHud(state, driveInput, car);
+    updateHud(state, driveInput, car, carSmoke);
 
     frames += 1;
     fpsClock += dt;
@@ -491,7 +518,12 @@ export function openDriveMode(options: DriveModeOptions): void {
     frameHandle = requestAnimationFrame(frame);
   };
 
-  const updateHud = (state: ReturnType<DriveSession['update']>, driveInput: DriveInput, spec: CarSpec) => {
+  const updateHud = (
+    state: ReturnType<DriveSession['update']>,
+    driveInput: DriveInput,
+    spec: CarSpec,
+    wheelSmoke: readonly SmokeSource[],
+  ) => {
     const { telemetry, timing } = state;
     speedValue.textContent = String(Math.round(Math.abs(telemetry.speedMs) * 3.6));
     gearValue.textContent = telemetry.rpm < spec.engine.idleRpm * 1.35 && Math.abs(telemetry.speedMs) < 1 ? 'N' : String(telemetry.gear);
@@ -558,12 +590,18 @@ export function openDriveMode(options: DriveModeOptions): void {
       const temp = el.querySelector('.drive-tyre-temp');
       const press = el.querySelector('.drive-tyre-press');
       const wear = el.querySelector('.drive-tyre-wear-fill') as HTMLElement | null;
+      const smokeFill = el.querySelector('.drive-tyre-smoke-fill') as HTMLElement | null;
       if (temp) temp.textContent = `${wheel.surfaceTempC.toFixed(0)}°`;
       if (press) press.textContent = `${wheel.pressureKpa.toFixed(0)}`;
       if (wear) wear.style.width = `${wheel.wear * 100}%`;
+      // The smoke bar is the same 0…1 the 3D plume is drawn from, so a tyre
+      // that is smoking in the view is smoking on the panel.
+      const smoke = wheelSmoke[index]?.intensity ?? 0;
+      if (smokeFill) smokeFill.style.width = `${Math.round(smoke * 100)}%`;
       el.classList.toggle('is-hot', wheel.surfaceTempC > 115);
       el.classList.toggle('is-cold', wheel.surfaceTempC < 70);
       el.classList.toggle('is-sliding', wheel.spinning || wheel.locked);
+      el.classList.toggle('is-smoking', smoke > 0.05);
     });
   };
 

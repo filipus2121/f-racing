@@ -410,8 +410,15 @@ export class Vehicle {
 
     // ------------------------------------------------------------- steering --
     const maxSteer = (car.classId === 'road' ? 0.55 : car.classId === 'tcr' ? 0.48 : 0.38);
-    // Steering lock is reduced with speed, as a real rack feels.
-    const speedFactor = clamp(1 - speed / 95, 0.32, 1);
+    /*
+     * Steering lock is reduced a little with speed, as a real rack feels — but
+     * only a little. The old floor was 0.32, which at 190 km/h left 7° of road
+     * wheel angle: not enough to turn into a hairpin, and *nowhere near* enough
+     * to catch a slide, which is why countersteering did nothing in a drift.
+     * A GT3's rack is quick and the limiter exists for stability, not to make
+     * the car undriveable at speed.
+     */
+    const speedFactor = clamp(1 - speed / 260, 0.62, 1);
     // A bent corner is a permanent steering offset: the car pulls towards the
     // damaged side even with the wheel straight.
     const steerAngle = clamp(input.steer, -1, 1) * maxSteer * speedFactor + this.damage.steerBias;
@@ -471,7 +478,36 @@ export class Vehicle {
         // gear briefly and never downshift while the engine is still revving,
         // which is exactly what happens when the wheels are spinning.
         const holdingGear = this.upshiftLock > 0 && roadRpm > car.engine.redlineRpm * 0.3;
-        const canDownshift = roadRpm < downRpm && this.rpm < downRpm * 1.25 && !holdingGear;
+        /*
+         * Never shift on a wheel that is not rolling at road speed.
+         *
+         * `roadRpm` is computed from the *driven* wheel speed, not from the
+         * car's actual speed. That is right on a straight and disastrous in a
+         * slide: a rear wheel spinning or locked at 30 % slip reports 30 % less
+         * rpm than the engine, the box decides it is lugging, and it drops
+         * another gear. In a braking slide that turned into third → second →
+         * first in a quarter of a second, the engine's 0.16 kg·m² flywheel
+         * reflected through a 9.4 final drive and a 2.68 first gear (≈ 38 kg·m²
+         * at the wheel) then *locks* the rear axle: 4.5 kN of drag per wheel,
+         * the car goes from 110 to 75 km/h in one frame, and the driver's brake
+         * has no effect at all because the wheels are already stopped.
+         *
+         * A real sequential box only shifts when the drivetrain is turning at
+         * road speed, so the decision uses body speed and refuses the shift
+         * while any driven wheel is slipping badly.
+         */
+        const drivetrainIsHonest =
+          Math.max(
+            Math.abs(this.wheelSlipRatio[0]!),
+            Math.abs(this.wheelSlipRatio[2]!),
+          ) < 0.25;
+        const bodyRpm = this.rpmForSpeed(Math.max(0, Math.abs(this.vx)));
+        const canDownshift =
+          roadRpm < downRpm &&
+          bodyRpm < downRpm &&
+          this.rpm < downRpm * 1.25 &&
+          !holdingGear &&
+          drivetrainIsHonest;
         if (wantUpshift && this.gear < ratios.length && !bogged) {
           this.gear += 1;
           this.shiftTimer = Math.max(gearbox.shiftTimeS * this.damage.shiftTime, 0.28);
@@ -677,6 +713,11 @@ export class Vehicle {
           camberRad: camber,
           surfaceGrip: this.context.surfaceGrip * this.damage.grip[i]!,
           trackTempC: this.context.trackTempC,
+          // Patch-space slip: the tyre needs to know how fast the wheel is
+          // turning relative to the road *and* which way the patch is being
+          // dragged, or a sideways car looks like full wheelspin.
+          wheelOmegaRad: omega,
+          radiusM: radius,
         });
 
         let fx = tyreOut.fx;

@@ -6,6 +6,7 @@ import {
   type DressingCounts,
 } from './trackDressing';
 import { ChaseCamera } from './chaseCamera';
+import { SmokeSystem, type SmokeSource } from './tyreSmoke';
 import {
   buildKerbGeometry,
   buildTrackRibbon,
@@ -60,6 +61,34 @@ export function bodyProportions(car: CarSpec): { lengthM: number; widthM: number
   };
 }
 
+/**
+ * A soft round puff, drawn into a 64×64 canvas at load.
+ *
+ * Generated rather than fetched so the drive screen never waits on a texture,
+ * and so the smoke is the same grey in every session. The alpha falls off
+ * smoothly to zero at the rim: a hard edge on a particle this close to the
+ * camera reads as a flat disc, which looks worse than no smoke at all.
+ */
+function makeSmokeTexture(): THREE.Texture {
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const context = canvas.getContext('2d');
+  if (context) {
+    const gradient = context.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+    gradient.addColorStop(0, 'rgba(255,255,255,0.95)');
+    gradient.addColorStop(0.45, 'rgba(255,255,255,0.55)');
+    gradient.addColorStop(0.8, 'rgba(255,255,255,0.16)');
+    gradient.addColorStop(1, 'rgba(255,255,255,0)');
+    context.fillStyle = gradient;
+    context.fillRect(0, 0, size, size);
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
 export class DriveScene {
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
@@ -80,6 +109,23 @@ export class DriveScene {
   private knocked = new Set<number>();
   private terrainField: TerrainField | null = null;
   private wear = 0;
+
+  /* ------------------------------------------------------------ tyre smoke -- */
+  /**
+   * One puff per wheel, recycled. A tyre makes a continuous plume, not a
+   * particle explosion: eight quads per wheel at the draw-call cost of a single
+   * instanced mesh is plenty at chase-camera distance, and it costs nothing when
+   * nobody is sliding.
+   */
+  private smokeMesh!: THREE.InstancedMesh;
+  private smokeAlpha!: THREE.InstancedBufferAttribute;
+  /**
+   * The particle system itself lives in `tyreSmoke.ts` so it can be tested
+   * without WebGL; this class only writes it into an InstancedMesh.
+   */
+  private smoke = new SmokeSystem();
+  /** Latest per-wheel intensity, exposed for tests and the HUD. */
+  readonly smokeIntensity = this.smoke.intensity;
 
   private disposed = false;
 
@@ -435,6 +481,109 @@ export class DriveScene {
       this.brakeLights.push(light);
     }
 
+    /* ------------------------------------------------------------ smoke -- */
+    // A soft round sprite, generated rather than loaded: no texture fetch, no
+    // asset pipeline, and it behaves the same offline.
+    const puffTexture = makeSmokeTexture();
+    /*
+     * Per-instance opacity.
+     *
+     * A single `opacity` on the material is shared by every instance, so a
+     * puff could be scaled out of existence but never *faded* — and scaling a
+     * billboard out while its colour stays put pops visibly. `instanceColor`
+     * gives each instance its own colour but not its own alpha, so the alpha
+     * rides in as an instanced attribute and the shader multiplies it in.
+     */
+    const puffMaterial = new THREE.MeshBasicMaterial({
+      map: puffTexture,
+      transparent: true,
+      depthWrite: false,
+      opacity: 1,
+      blending: THREE.NormalBlending,
+      side: THREE.DoubleSide,
+    });
+    puffMaterial.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nattribute float instanceAlpha;\nvarying float vInstanceAlpha;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvInstanceAlpha = instanceAlpha;');
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying float vInstanceAlpha;')
+        .replace('#include <alphamap_fragment>', '#include <alphamap_fragment>\ndiffuseColor.a *= vInstanceAlpha;');
+    };
+    this.smokeMesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), puffMaterial, this.smoke.puffs.length);
+    this.smokeMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.smokeMesh.frustumCulled = false;
+    this.smokeMesh.renderOrder = 4;
+    const colour = new THREE.Color(1, 1, 1);
+    for (let i = 0; i < this.smoke.puffs.length; i += 1) this.smokeMesh.setColorAt(i, colour);
+    this.smokeMesh.instanceColor!.setUsage(THREE.DynamicDrawUsage);
+    this.smokeAlpha = new THREE.InstancedBufferAttribute(new Float32Array(this.smoke.puffs.length), 1);
+    this.smokeAlpha.setUsage(THREE.DynamicDrawUsage);
+    this.smokeMesh.geometry.setAttribute('instanceAlpha', this.smokeAlpha);
+    this.scene.add(this.smokeMesh);
+  }
+
+  /**
+   * Advance the particle system and write it into the instanced mesh.
+   *
+   * All the physics-facing decisions are in `tyreSmoke.ts`; this method only
+   * moves numbers into matrices. That split is deliberate: the tests can then
+   * assert on what the smoke *is* without a WebGL context.
+   */
+  private updateSmoke(
+    sources: readonly SmokeSource[],
+    trackTempC: number,
+    state: { x: number; z: number; yaw: number; speedMs: number; elevationM: number },
+    dt: number,
+  ): void {
+    const car = this.options.car;
+    this.smoke.update(
+      sources,
+      { x: state.x, y: state.elevationM, z: toRenderZ(state.z), yaw: state.yaw, speedMs: state.speedMs },
+      {
+        wheelbaseM: car.wheelbaseMm / 1000,
+        frontFraction: car.weightDistFrontPct / 100,
+        trackWidthM: car.trackWidthMm / 1000,
+        radiusM: 0.34,
+      },
+      trackTempC,
+      dt,
+    );
+
+    const matrix = new THREE.Matrix4();
+    const scale = new THREE.Vector3();
+    const position = new THREE.Vector3();
+    const colour = new THREE.Color();
+    // The camera is behind the car, so billboards face it. The puffs live in
+    // world space and are not parented to the car: smoke stays where it is
+    // made, it does not drive along with you.
+    const cameraQuaternion = this.camera.quaternion;
+
+    for (let i = 0; i < this.smoke.puffs.length; i += 1) {
+      const puff = this.smoke.puffs[i]!;
+      const size = SmokeSystem.sizeAt(puff);
+      // Fading out is the material's job, not the geometry's: a puff that
+      // simply shrinks to nothing reads as a pop, not as smoke.
+      this.smokeAlpha.setX(i, SmokeSystem.instanceAlpha(puff));
+      if (!puff.alive) {
+        matrix.makeScale(0, 0, 0);
+        matrix.setPosition(0, -5000, 0);
+        this.smokeMesh.setMatrixAt(i, matrix);
+        continue;
+      }
+      position.set(puff.x, puff.y, puff.z);
+      scale.set(size, size, size);
+      matrix.compose(position, cameraQuaternion, scale);
+      this.smokeMesh.setMatrixAt(i, matrix);
+      // Darkness is the rubber burning: black smoke off a locked tyre, pale
+      // grey haze off a tyre that is simply hot.
+      const shade = Math.max(0.12, 1 - puff.darkness * 0.85);
+      colour.setRGB(shade, shade * 0.99, shade * 0.97);
+      this.smokeMesh.setColorAt(i, colour);
+    }
+    this.smokeMesh.instanceMatrix.needsUpdate = true;
+    this.smokeAlpha.needsUpdate = true;
+    if (this.smokeMesh.instanceColor) this.smokeMesh.instanceColor.needsUpdate = true;
   }
 
   resize(): void {
@@ -459,6 +608,13 @@ export class DriveScene {
     throttle: number;
     brake: number;
     wheels: Array<{ angularSpeedRad: number; radiusM: number }>;
+    /**
+     * Tyre smoke, straight from the thermal/slip state of the tyre model. Omit
+     * it and no smoke is drawn; the renderer never invents its own.
+     */
+    smoke?: readonly SmokeSource[];
+    /** Track temperature, °C — decides how long a puff hangs about. */
+    trackTempC?: number;
     gear: number;
     rpm: number;
     /** Sign posts the car has knocked over, by index. */
@@ -489,6 +645,7 @@ export class DriveScene {
       const pivot = this.wheelPivots[i]!;
       if (i < 2) pivot.rotation.y = -state.steerRad;
     }
+    this.updateSmoke(state.smoke ?? [], state.trackTempC ?? 30, state, dt);
     for (const light of this.brakeLights) {
       const material = light.material as THREE.MeshStandardMaterial;
       material.emissiveIntensity = state.brake > 0.05 ? 2.4 : 0.35;

@@ -105,8 +105,21 @@ export interface DrivingAudioState {
   brake: number;
   speedMs: number;
   gear: number;
-  /** Average driven-wheel slip ratio, positive under power, negative locked. */
+  /**
+   * Average driven-wheel slip ratio, positive under power, negative locked.
+   * Superseded by `patchSlip` for the squeal, but kept: the transmission whine
+   * and the diff clunk still read it.
+   */
   slipRatio: number;
+  /**
+   * Contact-patch sliding speed, m/s — how fast the rubber is being dragged
+   * across the road. This is what makes a tyre squeal, not the slip ratio:
+   * a car sideways at 80 km/h has almost no slip *ratio* on the front wheels
+   * and a patch travelling several metres a second.
+   */
+  patchSlipMs?: number;
+  /** Tread surface temperature, °C. A hot tyre squeals higher and louder. */
+  treadTempC?: number;
   /** Steering input, -1..1 (left positive). */
   steer: number;
   /** Lateral position on the track, metres. */
@@ -493,12 +506,27 @@ export class EngineAudio {
     return 'asphalt';
   }
 
-  /** How hard the tyre is being dragged across the surface (0..1). */
+  /**
+   * How hard the tyre is being dragged across the surface (0..1).
+   *
+   * Driven by the contact patch, not by the steering wheel. The old version
+   * added `|steer| · v` as a lateral term, which meant the tyres screamed at
+   * full lock even when the car was crawling, and said nothing at all about a
+   * car that was sideways with its wheels still turning — the one case where a
+   * slick really does howl. `patchSlipMs` comes from the tyre model, where it
+   * is the velocity of the rubber over the road; 10 m/s of patch slide is a
+   * full-scale scream, and a hot tyre is louder than a cold one.
+   */
   private slideAmount(state: DrivingAudioState, surface: TyreSurface): number {
-    const slip = Math.abs(state.slipRatio);
-    const latAccel = Math.abs(state.steer) * clamp(Math.abs(state.speedMs) / 45, 0, 1);
-    const locked = state.brake > 0.9 && Math.abs(state.speedMs) > 5 ? 0.55 : 0;
-    let slide = clamp((slip - 0.06) * 4.5, 0, 1) * 0.75 + latAccel * 0.45 + locked;
+    const patch = state.patchSlipMs;
+    const patchSlide =
+      patch !== undefined
+        ? clamp((patch - 1.2) / 8.5, 0, 1)
+        : clamp((Math.abs(state.slipRatio) - 0.06) * 4.5, 0, 1) * 0.75;
+    // A hot tyre is softer and screams more readily; a cold one mostly scuffs.
+    const temperature = state.treadTempC === undefined ? 1 : clamp(0.55 + (state.treadTempC - 40) / 110, 0.55, 1.25);
+    const locked = state.brake > 0.9 && Math.abs(state.speedMs) > 5 ? 0.35 : 0;
+    let slide = patchSlide * temperature + locked;
     if (surface === 'gravel' || surface === 'grass') slide *= 0.15; // it grinds, it does not squeal
     return clamp(slide, 0, 1);
   }

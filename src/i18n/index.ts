@@ -7,7 +7,7 @@ import type { Language } from '../core/types';
 const ru = {
   'app.name': 'F-RACING',
   'app.tagline': 'Симулятор гонок и дирекции гонки',
-  'app.alpha': 'ALPHA 0.1',
+  'app.alpha': 'ALPHA 0.9',
 
   'nav.quickRace': 'Быстрая гонка',
   'nav.weekend': 'Уик-энд',
@@ -472,7 +472,7 @@ export type I18nKey = keyof typeof ru;
 const en: Record<I18nKey, string> = {
   'app.name': 'F-RACING',
   'app.tagline': 'Racing and race-control simulator',
-  'app.alpha': 'ALPHA 0.1',
+  'app.alpha': 'ALPHA 0.9',
 
   'nav.quickRace': 'Quick race',
   'nav.weekend': 'Race weekend',
